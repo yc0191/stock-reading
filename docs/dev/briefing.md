@@ -133,6 +133,7 @@ JAVA_HOME_21=<JDK 21 경로> DAILY_E2E_SMTP_SINK=1 scripts/manual-daily-briefing
 | `collection_completed` | 수집 완료 알림 |
 | `market_closed_edition` | 휴장 알림을 받은 판 |
 
+- 보관 기간: `job_log`는 LLM 입력과 원래 응답을 담아 커지므로 30일이 지난 줄을 지웁니다. `job_run`은 작업마다 한 줄이라 작으므로 계속 둡니다. `collection_completed`는 30일이 지난 줄을 지웁니다. 정리하는 코드는 아직 없습니다.
 - 칸은 `services/briefing/db/migration/`의 번호 파일이 원본입니다.
 - 작업 종류, 상태, 작성 방식, 기록 종류(`entry_type`)의 값은 `job_log.py`의 enum(`JobKind`, `RunStatus`, `GeneratedBy`, `EntryType`)이 원본입니다. 새 값을 더하면 enum과 새 번호 파일을 함께 고칩니다(어긋나면 `test_job_log_schema.py`가 실패).
 
@@ -160,4 +161,4 @@ SELECT * FROM briefing.job_step WHERE correlation_id = '<추적 ID>' ORDER BY id
 - `market.move`는 읽는 즉시 오프셋(읽은 위치)을 확정합니다(이유는 `main.py`의 `handle_message` 주석).
   - 정상 종료: 모으는 중이던 변동은 `interrupted_by_restart` 실패 작업으로 남습니다(`main.py`의 `close`).
   - 강제 종료(`kill -9`, 전원 꺼짐): 모으는 중이던 변동은 기록 없이 사라집니다.
-- 작업 기록 보관 기간은 아직 정하지 않았습니다([README.md](README.md)의 "아직 정하지 않은 것").
+- 작업 기록 보관 기간은 위 "작업 기록 보기"에 있습니다. 정리하는 코드는 아직 없습니다.

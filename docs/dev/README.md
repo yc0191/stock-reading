@@ -17,8 +17,8 @@
 
 ## 아직 정하지 않은 것
 
-- **작업 기록 보관 기간:** `briefing.job_run`과 `briefing.job_log`는 줄을 지우지 않고 쌓입니다. LLM 입력과 원래 응답을 그대로 담아 커지므로 보관 기간과 정리 방법을 정해야 합니다. 오래된 `job_log` 줄만 지울지, `job_run`까지 지울지가 남은 선택입니다.
-- **뉴스 수집 완료 테이블:** `briefing.collection_completed`의 보관 기간과 정리 방법을 정해야 합니다.
+- **작업 기록 정리 구현:** `briefing.job_log`를 정리하는 코드가 아직 없습니다. 보관 기간 결정은 [briefing.md의 작업 기록 보기](briefing.md#작업-기록-보기)에 있습니다.
+- **뉴스 수집 완료 테이블 정리 구현:** `briefing.collection_completed`를 정리하는 코드가 아직 없습니다. 보관 기간 결정은 [briefing.md의 작업 기록 보기](briefing.md#작업-기록-보기)에 있습니다.
 - **휴장일 판정:** 수집기가 시세 제공자의 장 운영 상태 조회로 평일 아침(`collector.market-status.decide-cron`)에 판정합니다. 판정에 성공하면 그날 하루 동안 그 결과를 씁니다. 실패하면 영업일로 보고 잠시 뒤 다시 조회합니다. 판정 규칙은 `services/collector/.../marketdata/BrokerMarketDay.java` 주석에 있습니다. 남은 일은 실제 휴장일 응답으로 이 규칙을 확인하는 것입니다.
 
 ## 보안
