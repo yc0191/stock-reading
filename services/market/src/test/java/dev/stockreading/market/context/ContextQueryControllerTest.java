@@ -92,8 +92,8 @@ class ContextQueryControllerTest {
                 memberChanges, properties, new DailyProperties(50, Duration.ofMinutes(30), null, 420, 130, null, null),
                 operationsReader, mapper, openFlowPort, (symbol, since, asOf) -> Optional.empty(),
                 (symbol, since, asOf, limit) -> List.of(),
-                new MarketProperties(5, BigDecimal.ONE, List.of("f.a", "f.b", "f.c"), BigDecimal.ONE,
-                        List.of("f.open"), 1, BigDecimal.ONE, List.of(), 0, new BigDecimal("2.00"), BigDecimal.TEN));
+                new MarketProperties(10, java.time.LocalTime.of(9, 10), BigDecimal.ONE, BigDecimal.TEN, List.of("f.a", "f.b", "f.c"),
+                        List.of("f.open"), 1, BigDecimal.ONE, List.of(), 0, new BigDecimal("2.00"), 120));
         mvc = MockMvcBuilders.standaloneSetup(new ContextQueryController(contextListener, dailyListener))
                 .setControllerAdvice(new InvalidRequestHandler())
                 .addFilters(new CorrelationIdHttpFilter())

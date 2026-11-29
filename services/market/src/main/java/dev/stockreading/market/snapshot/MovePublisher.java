@@ -18,6 +18,8 @@ import tools.jackson.databind.ObjectMapper;
 class MovePublisher {
 
     private static final Logger log = LoggerFactory.getLogger(MovePublisher.class);
+    // 감지 방식이 10분 전 가격 비교 하나뿐이라 모든 이벤트가 옛 유형 1의 값을 쓴다. 중·상은 level로 가른다.
+    private static final String DETECTION_TYPE = "window";
 
     private final KafkaTemplate<String, String> kafka;
     private final ObjectMapper mapper;
@@ -38,11 +40,11 @@ class MovePublisher {
         Envelope<MovePayload> event = EventFactory.create(
                 clock, "market.move", observedAt, correlationId,
                 new MovePayload(symbol, detection.previousPrice(), detection.price(), detection.changePercent(),
-                        detection.thresholdPercent(), startedAt, detection.type().wire(), startedAt,
-                        detection.todayChangePercent()));
+                        detection.thresholdPercent(), startedAt, DETECTION_TYPE, startedAt,
+                        detection.todayChangePercent(), detection.level().wire()));
         kafka.send(Topics.MARKET_MOVE, symbol, mapper.writeValueAsString(event));
         log.info("{} {} move detected change={}% today={}% (threshold {}%) since {} corr={}",
-                symbol, detection.type().wire(), detection.changePercent(), detection.todayChangePercent(),
+                symbol, detection.level().wire(), detection.changePercent(), detection.todayChangePercent(),
                 detection.thresholdPercent(), startedAt, correlationId);
     }
 }

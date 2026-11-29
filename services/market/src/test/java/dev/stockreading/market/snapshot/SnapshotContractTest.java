@@ -97,15 +97,34 @@ class SnapshotContractTest {
     void moveSampleWithDetectionFieldsMatchesSchema() throws IOException {
         assertThat(ContractSchemas.validate("market.move.v1.schema.json", ContractSchemas.sample("market.move.sample.json"))).isEmpty();
         assertThat(ContractSchemas.sample("market.move.sample.json"))
-                .contains("\"detectionType\": \"window\"").contains("moveStartedAt").contains("todayChangePercent");
+                .contains("\"detectionType\": \"window\"").contains("\"level\": \"mid\"").contains("moveStartedAt")
+                .contains("todayChangePercent");
     }
 
     @Test
-    void highMoveSampleMatchesSchemaAndCarriesTheBaseAndTodayChange() throws IOException {
+    void highMoveSampleMatchesSchemaAndCarriesTheHighLevelAndTodayChange() throws IOException {
         String sample = ContractSchemas.sample("market.move.high.sample.json");
 
         assertThat(ContractSchemas.validate("market.move.v1.schema.json", sample)).isEmpty();
-        assertThat(sample).contains("\"detectionType\": \"prevCloseHigh\"").contains("todayChangePercent");
+        assertThat(sample).contains("\"level\": \"high\"").contains("todayChangePercent");
+    }
+
+    @Test
+    void movesWithoutALevelAndWithTheOldDetectionTypesStillMatchSchema() throws IOException {
+        // 레벨 칸이 없던 옛 이벤트를 다시 읽을 수 있어야 한다. 옛 유형 값 셋이 모두 남아 있다.
+        String base = ContractSchemas.sample("market.move.sample.json").replaceAll(",\\s*\"level\": \"mid\"", "");
+        assertThat(base).doesNotContain("\"level\"");
+        for (String type : new String[] {"window", "prevClose", "prevCloseHigh"}) {
+            assertThat(ContractSchemas.validate("market.move.v1.schema.json",
+                    base.replace("\"window\"", "\"" + type + "\""))).isEmpty();
+        }
+    }
+
+    @Test
+    void moveWithUnknownLevelIsRejectedBySchema() throws IOException {
+        String broken = ContractSchemas.sample("market.move.sample.json").replace("\"mid\"", "\"low\"");
+
+        assertThat(ContractSchemas.validate("market.move.v1.schema.json", broken)).isNotEmpty();
     }
 
     @Test
@@ -127,7 +146,7 @@ class SnapshotContractTest {
     void producedMoveMatchesSchemaWithAndWithoutDetectionFields() throws IOException {
         var withFields = new dev.stockreading.market.event.MovePayload(
                 "TEST01", 10_000, 9_850, new java.math.BigDecimal("-1.50"), new java.math.BigDecimal("1.0"),
-                "2026-10-20T16:00:31+09:00", "prevClose", "2026-10-20T16:00:31+09:00", new java.math.BigDecimal("-1.50"));
+                "2026-10-20T16:00:31+09:00", "window", "2026-10-20T16:00:31+09:00", new java.math.BigDecimal("-1.50"), "mid");
         var legacy = new dev.stockreading.market.event.MovePayload(
                 "TEST01", 10_000, 9_850, new java.math.BigDecimal("-1.50"), new java.math.BigDecimal("1.0"),
                 "2026-10-20T16:00:31+09:00");
@@ -139,7 +158,7 @@ class SnapshotContractTest {
                     clock, "market.move", at, "collect-x", payload));
             assertThat(ContractSchemas.validate("market.move.v1.schema.json", json)).isEmpty();
         }
-        assertThat(mapper.writeValueAsString(legacy)).doesNotContain("detectionType").doesNotContain("todayChangePercent")
+        assertThat(mapper.writeValueAsString(legacy)).doesNotContain("detectionType").doesNotContain("todayChangePercent").doesNotContain("level")
                 .doesNotContain("null");
     }
 }

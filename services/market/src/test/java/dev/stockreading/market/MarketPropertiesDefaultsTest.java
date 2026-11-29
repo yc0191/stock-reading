@@ -50,12 +50,15 @@ class MarketPropertiesDefaultsTest {
         runner().run(context -> {
             assertThat(context).hasNotFailed();
             MarketProperties properties = context.getBean(MarketProperties.class);
-            assertThat(properties.windowMinutes()).isEqualTo(5);
-            assertThat(properties.windowThresholdPercent()).isEqualByComparingTo("3.00");
-            // 전일 종가 칸 하나가 하루 안에서 깨져 오는 경우가 있어(2026-11-04 확인) 후보 세 칸의 다수결로 쓴다.
+            // 지금 가격 vs 10분 전 가격: 2% 이상 4% 미만이면 중, 4% 이상이면 상. 기준 시세는 그날 09:10 이후 것만 쓴다.
+            assertThat(properties.windowMinutes()).isEqualTo(10);
+            assertThat(properties.windowMidThresholdPercent()).isEqualByComparingTo("2.00");
+            assertThat(properties.windowHighThresholdPercent()).isEqualByComparingTo("4.00");
+            assertThat(properties.baselineStartTime()).isEqualTo(java.time.LocalTime.of(9, 10));
+            // 전일 종가 칸은 감지가 아니라 오늘 등락률·데일리 하루 등락 대체값용이다. 칸 하나가 하루 안에서 깨져 오는 경우가
+            // 있어(2026-11-04 확인) 후보 세 칸의 다수결로 쓴다.
             assertThat(properties.prevCloseFields())
                     .containsExactly("dataBody.bdy_cls_prc", "dataBody.sprc", "dataBody.krx_bdy_clpr");
-            assertThat(properties.prevCloseThresholdPercent()).isEqualByComparingTo("5.00");
             assertThat(properties.openPriceFields()).containsExactly("dataBody.opn_prc");
             assertThat(properties.confirmCount()).isEqualTo(3);
             assertThat(properties.confirmSpreadPercent()).isEqualByComparingTo("1.00");
@@ -63,7 +66,8 @@ class MarketPropertiesDefaultsTest {
             assertThat(properties.firstTradeFields()).containsExactly("dataBody.acml_vlm", "dataBody.opn_prc");
             assertThat(properties.republishIntervalMinutes()).isEqualTo(120);
             assertThat(properties.republishExceptionPercent()).isEqualByComparingTo("3.00");
-            assertThat(properties.highThresholdPercent()).isEqualByComparingTo("7.00");
+            // 상은 같은 종목 2시간에 한 번. 중 간격과 따로 센다.
+            assertThat(properties.highRepublishIntervalMinutes()).isEqualTo(120);
         });
     }
 

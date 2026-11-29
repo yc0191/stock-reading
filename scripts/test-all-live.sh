@@ -135,8 +135,8 @@ run_live() {
   # 시세처리기 내부 조회 API 포트도 빈 포트로 둔다. 기본 포트(8091)를 쓰면 개발용 시세처리기와 겹치고, 브리핑이 그쪽을 부를 수 있다.
   MARKET_HTTP_PORT=$(free_port)
   echo "market 기동(테스트 전용 데이터베이스, 내부 조회 127.0.0.1:$MARKET_HTTP_PORT)"
-  # MARKET_PREV_CLOSE_FIELDS 를 빈 값으로 넘겨 전일 종가 기준 감지를 끈다. 스냅샷이 1개라 구간 감지도 일어나지 않으므로
-  # market 이 스스로 변동을 내지 않고, 브리핑·메일 단계의 변동은 스크립트가 넣은 1건뿐이다.
+  # 스냅샷이 1개라 10분 전 가격 비교 감지가 일어나지 않으므로 market 이 스스로 변동을 내지 않고,
+  # 브리핑·메일 단계의 변동은 스크립트가 넣은 1건뿐이다. MARKET_PREV_CLOSE_FIELDS 를 빈 값으로 넘겨 오늘 등락률도 싣지 않는다.
   (
     export MARKET_PREV_CLOSE_FIELDS=
     export SPRING_DATASOURCE_URL="$JDBC_URL?currentSchema=market" SPRING_DATASOURCE_USERNAME="$M_USER" SPRING_DATASOURCE_PASSWORD="$M_PW"

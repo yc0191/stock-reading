@@ -224,7 +224,7 @@ echo "market 기동(내부 조회 127.0.0.1:$MARKET_HTTP_PORT)"
 (
   export SPRING_DATASOURCE_URL="$JDBC_URL?currentSchema=market" SPRING_DATASOURCE_USERNAME="$M_USER" SPRING_DATASOURCE_PASSWORD="$M_PW"
   export SPRING_KAFKA_BOOTSTRAP_SERVERS="$BOOTSTRAP" SERVER_PORT="$MARKET_HTTP_PORT"
-  # 전일 종가 기준 감지는 끈다(시세를 넣지 않음). 종목은 위에서 가짜 대응표로 DB 에 넣었다.
+  # 시세를 넣지 않아 급변동 감지는 일어나지 않고, 전일 종가 칸을 비워 오늘 등락률도 싣지 않는다. 종목은 위에서 가짜 대응표로 DB 에 넣었다.
   export MARKET_PREV_CLOSE_FIELDS=
   cd "$TMP/market" && exec "$JAVA_HOME_21/bin/java" -jar "$MARKET_JAR"
 ) > "$TMP/market.log" 2>&1 &
