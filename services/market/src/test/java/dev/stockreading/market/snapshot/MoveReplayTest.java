@@ -92,8 +92,12 @@ class MoveReplayTest {
         when(snapshots.findBetween(anyString(), any(OffsetDateTime.class), any(OffsetDateTime.class), anyList())).thenAnswer(inv -> {
             TreeMap<OffsetDateTime, List<PricePoint>> points = history.get(inv.<String>getArgument(0));
             List<PricePoint> found = new ArrayList<>();
-            if (points != null) {
-                points.subMap(inv.getArgument(1), true, inv.getArgument(2), false).values().forEach(found::addAll);
+            // 시작과 끝이 같은 순간이어도 시간대 표기가 다르면 OffsetDateTime 순서로는 시작이 늦어 보여 subMap이 예외를 낸다.
+            // 실제 DB 조회처럼 시작이 끝보다 앞일 때만 찾고 아니면 빈 결과로 둔다.
+            OffsetDateTime from = inv.getArgument(1);
+            OffsetDateTime to = inv.getArgument(2);
+            if (points != null && from.toInstant().isBefore(to.toInstant())) {
+                points.subMap(from, true, to, false).values().forEach(found::addAll);
             }
             return found;
         });
