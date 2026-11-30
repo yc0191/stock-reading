@@ -80,6 +80,8 @@ def earlier_start(log, at, today, detection_type, job_id=None):
     event = sample("market.move.sample.json")
     event["payload"].update(symbol=sc.SYMBOL, asOf=at.isoformat(), changePercent=today, todayChangePercent=today,
                             detectionType=detection_type)
+    # 레벨 칸이 없는 옛 이벤트다. 레벨은 감지 유형으로 읽는다.
+    event["payload"].pop("level", None)
     job_id = job_id or str(uuid.uuid4())
     event["eventId"] = job_id
     log.start(JobStart(job_id, JobKind.MOVE, json.dumps(event), move_target(sc.SYMBOL, at.isoformat()),

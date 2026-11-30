@@ -170,7 +170,7 @@ def parse_move(message: str | bytes, now: datetime) -> _Job:
             detected_at=parse_timestamp(move["occurredAt"]) if move.get("occurredAt") else None,
             detection_type=payload.get("detectionType"),
             today_change_percent=_optional_float(payload.get("todayChangePercent"), "todayChangePercent", move["eventId"]),
-            level=level_of(payload.get("detectionType")),
+            level=level_of(payload.get("level"), payload.get("detectionType")),
         )
     except (KeyError, TypeError, json.JSONDecodeError, UnicodeDecodeError) as error:
         raise ValueError(f"malformed market.move event: {error!r}") from error

@@ -42,7 +42,8 @@ class Recorder:
         self.readied.append(report_input)
 
 
-def move(change=1.0, previous=12_000, price=12_120, detection="window", today=-2.0, detected=T + 60 * SEC):
+def move(change=1.0, previous=12_000, price=12_120, detection="window", today=-2.0, detected=T + 60 * SEC,
+         level="mid"):
     event = sample("market.move.sample.json")
     event["eventId"] = JOB_ID
     event["occurredAt"] = detected.isoformat()
@@ -52,6 +53,11 @@ def move(change=1.0, previous=12_000, price=12_120, detection="window", today=-2
     payload.pop("todayChangePercent", None)
     if today is not None:
         payload["todayChangePercent"] = today
+    # level이 None이면 레벨 칸이 없는 옛 이벤트다.
+    if level is None:
+        payload.pop("level", None)
+    else:
+        payload["level"] = level
     if detection is None:
         payload.pop("detectionType")
         payload.pop("moveStartedAt")
@@ -67,7 +73,7 @@ def move(change=1.0, previous=12_000, price=12_120, detection="window", today=-2
 def every_move_gets_a_report(monkeypatch):
     """이 파일은 감지 유형별 머리말·비교 숫자를 시험한다. 지금 리포트를 만드는 것은 상(prevCloseHigh)뿐이므로, 유형별 입력이
     리포트 흐름을 타도록 레벨 판단만 상으로 고정한다(레벨 판단은 test_move_level.py가 시험한다)."""
-    monkeypatch.setattr("briefing.move_job.level_of", lambda detection_type: LEVEL_HIGH)
+    monkeypatch.setattr("briefing.move_job.level_of", lambda *args: LEVEL_HIGH)
 
 
 def market_raw(kospi="  -1.45", kospi_direction="5", kosdaq="   0.30", kosdaq_direction="2"):
@@ -233,7 +239,7 @@ def test_window_first_line_says_one_minute_when_detected_within_a_minute():
 
 
 def test_window_move_redetected_long_after_its_move_time_says_short_time_without_minutes():
-    # 이어지는 변동을 다시 보내면 변동 시각이 처음 시각에 고정돼 감지까지 35분이 벌어진다. 변동률은 구간(5분) 안의 값이라
+    # 이어지는 변동을 다시 보내면 변동 시각이 처음 시각에 고정돼 감지까지 35분이 벌어진다. 변동률은 구간(10분) 안의 값이라
     # '35분 새'는 거짓이므로 분을 쓰지 않는다.
     payload = rule_based_text(run(move(today=-2.0, detected=T + timedelta(minutes=35))))
 
@@ -244,8 +250,8 @@ def test_window_move_redetected_long_after_its_move_time_says_short_time_without
 def test_window_move_detected_exactly_at_the_window_limit_still_shows_its_minutes():
     payload = rule_based_text(run(move(today=-2.0, detected=T + timedelta(minutes=S.window_move_max_minutes))))
 
-    assert payload["text"].splitlines()[0] == "[TEST01] 14:39 기준 오늘 -2.00%(14:44 감지 기준) · 5분 새 +1.00% 반등 (12,000 → 12,120)"
-    assert payload["moveMinutes"] == 5
+    assert payload["text"].splitlines()[0] == "[TEST01] 14:39 기준 오늘 -2.00%(14:49 감지 기준) · 10분 새 +1.00% 반등 (12,000 → 12,120)"
+    assert payload["moveMinutes"] == 10
 
 
 def test_window_move_without_today_change_keeps_the_previous_first_line_and_no_title_fields():
@@ -256,14 +262,14 @@ def test_window_move_without_today_change_keeps_the_previous_first_line_and_no_t
 
 
 def test_window_move_without_today_change_redetected_long_after_its_move_time_says_short_time_without_minutes():
-    # 오늘 등락률이 없어도 변동률은 구간(5분) 안의 값이라 다시 보낸 변동에 '35분 사이'를 쓰면 거짓이다.
+    # 오늘 등락률이 없어도 변동률은 구간(10분) 안의 값이라 다시 보낸 변동에 '35분 사이'를 쓰면 거짓이다.
     payload = rule_based_text(run(move(change=1.0, today=None, detected=T + timedelta(minutes=35))))
 
     assert payload["text"].splitlines()[0] == "[TEST01] 14:39 기준 상승 +1.00% (12,000 → 12,120), 짧은 시간 사이"
 
 
 def test_window_minute_limit_is_read_from_the_settings_the_report_was_written_with():
-    # 시세처리기 구간을 3분으로 줄였으면 4분은 구간 밖이다. 기본값(5분)으로 읽으면 '4분 새'라는 거짓 숫자가 나간다.
+    # 시세처리기 구간을 3분으로 줄였으면 4분은 구간 밖이다. 기본값(10분)으로 읽으면 '4분 새'라는 거짓 숫자가 나간다.
     narrow = CoreSettings(window_move_max_minutes=3)
 
     with_today = rule_based_text(run(move(today=-2.0, detected=T + timedelta(minutes=4))), narrow)

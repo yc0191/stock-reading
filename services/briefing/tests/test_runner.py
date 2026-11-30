@@ -23,6 +23,7 @@ KST = timezone(timedelta(hours=9))
 MOVE = sample("market.move.sample.json")
 # 리포트를 만드는 레벨 상 변동. 감지 유형이 prevCloseHigh가 아닌 변동은 레벨 중이라 리포트가 없다.
 MOVE["payload"]["detectionType"] = "prevCloseHigh"
+MOVE["payload"]["level"] = "high"
 JOB_ID = MOVE["eventId"]
 T = datetime(2026, 10, 20, 16, 0, 31, tzinfo=KST)
 
@@ -134,6 +135,7 @@ def move_message(as_of="2026-10-20T16:00:31+09:00", event_id=JOB_ID, detection="
     move["eventId"] = event_id
     move["payload"]["asOf"] = as_of
     move["payload"]["detectionType"] = detection
+    move["payload"]["level"] = "high" if detection == "prevCloseHigh" else "mid"
     return FakeMessage("market.move", json.dumps(move))
 
 
