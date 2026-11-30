@@ -7,13 +7,14 @@
   "correlationId": "collect-2026-10-20T10:12:30+09:00",
   "payload": {
     "symbol": "TEST01",
-    "previousPrice": 9500,
-    "price": 8800,
-    "changePercent": -7.37,
-    "thresholdPercent": 7.0,
+    "previousPrice": 10000,
+    "price": 9500,
+    "changePercent": -5.0,
+    "thresholdPercent": 4.0,
     "asOf": "2026-10-20T10:12:31+09:00",
-    "detectionType": "prevCloseHigh",
+    "detectionType": "window",
+    "level": "high",
     "moveStartedAt": "2026-10-20T10:12:31+09:00",
-    "todayChangePercent": -12.0
+    "todayChangePercent": -7.5
   }
 }

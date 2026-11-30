@@ -61,10 +61,12 @@ def move(event_id=JOB_ID, symbol="TEST01", as_of=T, legacy=False, detection="pre
     event = sample("market.move.sample.json")
     event["eventId"] = event_id
     event["payload"]["detectionType"] = detection
+    # 레벨은 레벨 칸으로 정한다. 기본(prevCloseHigh)은 상으로 둔다.
+    event["payload"]["level"] = "high" if detection == "prevCloseHigh" else "mid"
     event["payload"]["symbol"] = symbol
     event["payload"]["asOf"] = as_of.isoformat()
     if legacy:
-        del event["payload"]["detectionType"], event["payload"]["moveStartedAt"]
+        del event["payload"]["detectionType"], event["payload"]["moveStartedAt"], event["payload"]["level"]
     return json.dumps(event)
 
 

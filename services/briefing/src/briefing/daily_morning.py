@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from briefing.compose import KST
-from briefing.daily_post_close import IssueRow, issue_rows
+from briefing.daily_post_close import IssueRow, issue_rows, moves_lines
 from briefing.daily_prompts import DIRECTION_UNSURE, DIRECTIONS
 from briefing.daily_sections import (
     DAILY_DISCLAIMER,
@@ -32,6 +32,8 @@ OVERNIGHT_TITLE = "밤사이 이슈"
 FX_RATE_TITLE = "환율·금리"
 OTHERS_TITLE = "그 밖의 이슈"
 OUTLOOK_TITLE = "내 ETF: 개장 흐름과 예상"
+# 마감 후 판의 '그날 급변동' 칸과 같은 줄 모양이다. 전 거래일을 정할 수 없으면 칸을 만들지 않는다.
+PREV_MOVES_TITLE = "전 거래일 급변동"
 # 근거가 약한 문장은 그 줄 끝에 표시만 하고, 부족한 점은 면책 위 한곳에 모은다.
 WEAK_MARK = "(근거 약함)"
 WEAK_TITLE = "※ 근거 약함"
@@ -91,6 +93,7 @@ class MorningView:
     groups: tuple[tuple[str, tuple[OutlookRow, ...]], ...]
     weak: tuple[tuple[str, str], ...]
     evidence: tuple[tuple[int, str], ...]
+    prev_moves: tuple[str, ...] | None = None
 
 
 def open_flow_text(etf: EtfDay) -> str:
@@ -136,7 +139,8 @@ def morning_view(i: DailyInput, sections: tuple[Section, ...], output: DailyOutp
             *((row.name, row.shortfall) for _, rows in groups for row in rows if row.shortfall)]
     evidence: tuple[tuple[int, str], ...] = tuple((n, by_ref[ref].describe) for ref, n in numbers.items())
     return MorningView(output is not None, bool(output is not None and output.insufficient_evidence),
-                       kr_prev_text(sections), kr_prev, points, issues, others, tuple(groups), tuple(weak), evidence)
+                       kr_prev_text(sections), kr_prev, points, issues, others, tuple(groups), tuple(weak), evidence,
+                       None if i.prev_moves is None else moves_lines(i, i.prev_moves.moves, i.prev_moves.stock_names))
 
 
 def kr_prev_text(sections: tuple[Section, ...]) -> str:
@@ -196,6 +200,9 @@ def morning_text(i: DailyInput, sections: tuple[Section, ...], output: DailyOutp
         if v.weak:
             lines.extend(["", f"{WEAK_TITLE} {len(v.weak)}건"])
             lines.extend(f"  - {label}: {shortfall}" for label, shortfall in v.weak)
+    if v.prev_moves is not None:
+        lines.extend(["", f"■ {PREV_MOVES_TITLE}"])
+        lines.extend(f"  - {line}" for line in v.prev_moves)
     lines.extend(["", DAILY_DISCLAIMER])
     if v.groups:
         lines.append(OUTLOOK_NOTE)

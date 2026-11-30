@@ -21,21 +21,26 @@ from briefing.job_step import JobStep
 log = logging.getLogger("briefing.job_log")
 
 
-# 급변동 레벨. 시세처리기가 정한 감지 유형(market.move의 detectionType)만 본다: prevCloseHigh면 상, 그 밖(window, prevClose,
-# 감지 유형이 없는 이전 형식)은 중이다. 상은 리포트·메일을 만들고, 중은 LLM 없이 대표 기사만 작업 기록에 남긴다.
+# 급변동 레벨. 시세처리기가 정한 레벨 칸(market.move의 level)만 본다: high면 상, mid면 중이다. 칸이 없는 옛 이벤트(옛 작업 기록
+# 포함)는 감지 유형(detectionType)으로 읽는다: prevCloseHigh면 상, 그 밖(window, prevClose, 감지 유형도 없는 이전 형식)은 중이다.
+# 상은 리포트·메일을 만들고, 중은 LLM 없이 대표 기사만 작업 기록에 남긴다.
 DETECTION_PREV_CLOSE_HIGH = "prevCloseHigh"
 LEVEL_HIGH = "high"
 LEVEL_MID = "mid"
 
 
-def level_of(detection_type: str | None) -> str:
-    return LEVEL_HIGH if detection_type == DETECTION_PREV_CLOSE_HIGH else LEVEL_MID
+def level_of(level: str | None, detection_type: str | None = None) -> str:
+    if level is None:
+        return LEVEL_HIGH if detection_type == DETECTION_PREV_CLOSE_HIGH else LEVEL_MID
+    # 모르는 값은 중이다. 리포트와 메일은 상으로 정해진 값에만 나간다.
+    return LEVEL_HIGH if level == LEVEL_HIGH else LEVEL_MID
 
 
 def level_of_input(raw_input: str | None) -> str:
-    """job_run 입력(market.move 이벤트 JSON 글자)의 감지 유형으로 레벨을 정한다. 읽을 수 없으면 중이다."""
+    """job_run 입력(market.move 이벤트 JSON 글자)의 레벨 칸(없으면 감지 유형)으로 레벨을 정한다. 읽을 수 없으면 중이다."""
     try:
-        return level_of(json.loads(raw_input)["payload"].get("detectionType"))
+        payload = json.loads(raw_input)["payload"]
+        return level_of(payload.get("level"), payload.get("detectionType"))
     except (KeyError, TypeError, ValueError, AttributeError):
         return LEVEL_MID
 
@@ -186,7 +191,7 @@ class MoveRun:
     """급변동 작업 한 건(job_run 한 줄)에서 그날 요약에 필요한 값. change_percent는 변동 이벤트의 변동률(%)이다.
 
     today_change_percent는 전일 종가 대비 오늘 등락(%)이다. 이벤트의 todayChangePercent를 쓰고, 없을 때는 변동률이 전일 종가 대비인
-    prevClose 유형만 그 변동률을 쓰며, 그 밖에는 None이다. level은 이벤트의 감지 유형으로 정한다.
+    prevClose 유형만 그 변동률을 쓰며, 그 밖에는 None이다. level은 이벤트의 레벨 칸(없으면 감지 유형)으로 정한다.
     recorded가 True이면 레벨 중이 대표 기사 줄을 남긴 것이고, 그때 article이 None이면 '관련 기사 없음'이다."""
 
     job_id: str
@@ -211,11 +216,12 @@ def parse_move_run(job_id: str, raw_input: str, target: str, status: str, genera
     except (KeyError, TypeError, ValueError):
         return None
     percent = today = None
-    detection_type = None
+    detection_type = raw_level = None
     try:
         payload = json.loads(raw_input)["payload"]
         percent = float(payload["changePercent"])
         detection_type = payload.get("detectionType")
+        raw_level = payload.get("level")
         raw_today = payload.get("todayChangePercent")
         if raw_today is not None:
             # 급변동 리포트(jobs.parse_move)와 같이 숫자가 아닌 값은 모르는 것으로 둔다. 글자 숫자도 바꾸지 않는다.
@@ -226,7 +232,7 @@ def parse_move_run(job_id: str, raw_input: str, target: str, status: str, genera
     except (KeyError, TypeError, ValueError, AttributeError):
         pass
     return MoveRun(job_id, symbol, move_at, percent, status, generated_by, failure_reason, today,
-                   level_of(detection_type))
+                   level_of(raw_level, detection_type))
 
 
 def with_representative(run: MoveRun, data: Mapping[str, Any]) -> MoveRun:

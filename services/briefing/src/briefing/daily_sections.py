@@ -13,7 +13,7 @@ from typing import Any, Callable
 from briefing.compose import KST
 from briefing.config import DEFAULT_DAILY_SETTINGS, DailySettings
 from briefing.daily_inputs import EtfArticles, MemberIssue, NotableCandidate, is_before_open, decimal_rate
-from briefing.daily_review import Review, ReviewInput, review_rows
+from briefing.daily_review import PrevDayMoves, Review, ReviewInput, review_rows
 from briefing.events import EDITION_MORNING, EDITION_POST_CLOSE
 from briefing.llm_output import ticker_pattern
 from briefing.open_flow import OPEN_SOURCE_TEXT, OpenFlow, signed
@@ -189,6 +189,8 @@ class DailyInput:
     open_flow_start: datetime | None = None
     # 아침 판만: 전 거래일 장 마감 뒤 받은 시장종합. 조회를 끝내 받지 못했거나 구간 안에 마감 뒤 받은 값이 없으면 None.
     prev_market: Background | None = None
+    # 아침 판만: 전 거래일 급변동을 작업 기록에서 읽은 값. 전 거래일을 정할 수 없으면(prev_market이 없으면) None이고 칸을 만들지 않는다.
+    prev_moves: PrevDayMoves | None = None
     # 수집기 판 시작 알림이 공시(sec-filings)를 못 받았다고 알렸는가.
     filings_not_collected: bool = False
     # 판을 만든 설정. 글자판을 다시 만드는 곳까지 설정을 넘기지 않아도 같은 장 시작 시각으로 판정하게 한다.

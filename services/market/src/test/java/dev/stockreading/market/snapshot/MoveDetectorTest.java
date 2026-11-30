@@ -11,14 +11,13 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.math.BigDecimal;
+import java.time.LocalTime;
 import java.time.OffsetDateTime;
 import java.util.List;
-import java.util.stream.Stream;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
 
 import dev.stockreading.market.MarketProperties;
 import dev.stockreading.market.snapshot.Evaluation.Outcome;
@@ -32,18 +31,21 @@ class MoveDetectorTest {
     private static final List<String> FIRST_TRADE_FIELDS = List.of("fake.volume", "fake.open");
 
     private PriceSnapshotRepository repository;
-    private MoveStateRepository states;
     private MoveDetector detector;
 
     @BeforeEach
     void setUp() {
         repository = mock(PriceSnapshotRepository.class);
-        states = mock(MoveStateRepository.class);
         // 가짜 필드 이름이다. 실제 응답 필드는 사용자가 원문을 보고 정한다.
+        // 비교 창 5분, 중 1%, 상 3%로 둔 시험용 값이다. 운영 기본값(10분, 2%, 4%)은 아래 기본값 시험에서 따로 본다.
+        detector = detector(5, "1.00", "3.00", List.of("fake.a", "fake.b", "fake.c"));
+    }
+
+    private MoveDetector detector(int windowMinutes, String mid, String high, List<String> prevCloseFields) {
         MarketProperties properties = new MarketProperties(
-                5, new BigDecimal("1.00"), List.of("fake.a", "fake.b", "fake.c"), new BigDecimal("3.00"), List.of(),
-                3, new BigDecimal("1.00"), FIRST_TRADE_FIELDS, 30, new BigDecimal("2.00"), new BigDecimal("7.00"));
-        detector = new MoveDetector(repository, states, properties, JsonMapper.builder().build());
+                windowMinutes, LocalTime.of(9, 10), new BigDecimal(mid), new BigDecimal(high), prevCloseFields, List.of(),
+                3, new BigDecimal("1.00"), FIRST_TRADE_FIELDS, 30, new BigDecimal("2.00"), 120);
+        return new MoveDetector(repository, properties, JsonMapper.builder().build());
     }
 
     private static PricePoint point(String time, long price) {
@@ -51,11 +53,7 @@ class MoveDetectorTest {
     }
 
     private Evaluation window(long price) {
-        return detector.evaluate("TEST01", NOW, price, null).get(0);
-    }
-
-    private Evaluation prevClose(long price, String raw) {
-        return detector.evaluate("TEST01", NOW, price, raw).get(1);
+        return detector.evaluate("TEST01", NOW, price, null);
     }
 
     // 세 후보 칸이 모두 같은 값인 응답.
@@ -103,7 +101,7 @@ class MoveDetectorTest {
 
         Detection detection = window(9_850).detection();
 
-        assertThat(detection.type()).isEqualTo(DetectionType.WINDOW);
+        assertThat(detection.level()).isEqualTo(MoveLevel.MID);
         assertThat(detection.previousPrice()).isEqualTo(10_000L);
         assertThat(detection.price()).isEqualTo(9_850L);
         assertThat(detection.changePercent()).isEqualByComparingTo("-1.50");
@@ -149,111 +147,6 @@ class MoveDetectorTest {
         assertThat(window(10_000).outcome()).isEqualTo(Outcome.UNKNOWN);
     }
 
-    @ParameterizedTest(name = "price {0} vs prevClose 10000 -> detected={1}")
-    @org.junit.jupiter.params.provider.CsvSource({
-            "10299, false",
-            "10300, true",
-            "9701,  false",
-            "9700,  true",
-            "10000, false"
-    })
-    void prevCloseComparesAgainstTheRawFieldAtTheThreshold(long price, boolean detected) {
-        assertThat(prevClose(price, raw("10000")).outcome()).isEqualTo(detected ? Outcome.DETECTED : Outcome.CLEAR);
-    }
-
-    @Test
-    void prevCloseDetectionUsesTheCurrentSnapshotTimeAsTheFirstCrossing() {
-        Detection detection = prevClose(10_400, raw("10000")).detection();
-
-        assertThat(detection.type()).isEqualTo(DetectionType.PREV_CLOSE);
-        assertThat(detection.previousPrice()).isEqualTo(10_000L);
-        assertThat(detection.changePercent()).isEqualByComparingTo("4.00");
-        assertThat(detection.thresholdPercent()).isEqualByComparingTo("3.00");
-        assertThat(detection.moveStartedAt()).isEqualTo(NOW);
-    }
-
-    @Test
-    void prevCloseReadsNumbersWrittenAsStringsOrWithTrailingZeros() {
-        assertThat(prevClose(10_400, raw("\"10000\"")).outcome()).isEqualTo(Outcome.DETECTED);
-        assertThat(prevClose(10_400, raw("10000.0")).outcome()).isEqualTo(Outcome.DETECTED);
-    }
-
-    @ParameterizedTest(name = "raw {0} -> cannot be judged")
-    @ValueSource(strings = {
-            "{\"fake\":{}}",
-            "{\"other\":1}",
-            "{\"fake\":{\"a\":null,\"b\":null,\"c\":null}}",
-            "{\"fake\":{\"a\":\"abc\",\"b\":\"abc\",\"c\":\"abc\"}}",
-            "{\"fake\":{\"a\":0,\"b\":0,\"c\":0}}",
-            "{\"fake\":{\"a\":-5,\"b\":-5,\"c\":-5}}",
-            "{\"fake\":{\"a\":10000.5,\"b\":10000.5,\"c\":10000.5}}",
-            "<html>error</html>",
-            "",
-            "  "
-    })
-    void prevCloseWithMissingOrUnreadableFieldIsNotJudged(String raw) {
-        assertThat(prevClose(10_400, raw).outcome()).isEqualTo(Outcome.UNKNOWN);
-    }
-
-    @Test
-    void prevCloseWithoutRawIsNotJudged() {
-        assertThat(prevClose(10_400, null).outcome()).isEqualTo(Outcome.UNKNOWN);
-    }
-
-    // 세 칸의 다수결: 같은 값이 두 칸 이상이면 그 값을 쓰고, 아니면 판단하지 않는다.
-    static Stream<Object[]> votes() {
-        return Stream.of(
-                new Object[] {"세 칸이 같음", raw("10000", "10000", "10000"), 10_000L},
-                new Object[] {"첫 칸만 다름", raw("12345", "10000", "10000"), 10_000L},
-                new Object[] {"가운데 칸만 다름", raw("10000", "12345", "10000"), 10_000L},
-                new Object[] {"끝 칸만 다름", raw("10000", "10000", "12345"), 10_000L},
-                new Object[] {"한 칸이 비고 나머지 둘이 같음", raw("null", "10000", "10000"), 10_000L},
-                new Object[] {"한 칸이 숫자가 아니고 나머지 둘이 같음", raw("10000", "\"abc\"", "10000"), 10_000L},
-                new Object[] {"공백 붙은 문자열과 숫자가 같은 값", raw("\"  10000\"", "10000", "9999"), 10_000L},
-                new Object[] {"표기가 다른 같은 값", raw("\"10000.0\"", "10000", "9999"), 10_000L},
-                new Object[] {"세 칸이 모두 다름", raw("10000", "10100", "10200"), null},
-                new Object[] {"한 칸이 비고 나머지 둘이 다름", raw("null", "10000", "10100"), null},
-                new Object[] {"두 칸이 비고 한 칸만 있음", raw("null", "null", "10000"), null},
-                new Object[] {"두 칸이 숫자가 아니고 한 칸만 있음", raw("\"x\"", "10000", "\"y\""), null});
-    }
-
-    @ParameterizedTest(name = "{0}")
-    @org.junit.jupiter.params.provider.MethodSource("votes")
-    void prevCloseTakesTheMajorityOfTheThreeFields(String name, String raw, Long expected) {
-        Evaluation evaluation = prevClose(10_400, raw);
-
-        if (expected == null) {
-            assertThat(evaluation.outcome()).isEqualTo(Outcome.UNKNOWN);
-        } else {
-            assertThat(evaluation.outcome()).isEqualTo(Outcome.DETECTED);
-            assertThat(evaluation.detection().previousPrice()).isEqualTo(expected);
-        }
-    }
-
-    @Test
-    void prevCloseOfAWronglyReadFieldDoesNotRaiseAFalseMove() {
-        // 한 칸이 깨져 현재가와 크게 다른 값이 와도 나머지 두 칸이 같으면 그 값으로 판단하므로 변동이 아니다.
-        assertThat(prevClose(10_100, raw("7000", "10000", "10000")).outcome()).isEqualTo(Outcome.CLEAR);
-    }
-
-    @ParameterizedTest
-    @org.junit.jupiter.params.provider.NullSource
-    @org.junit.jupiter.params.provider.EmptySource
-    void prevCloseIsOffWhenNoFieldIsSet(List<String> fields) {
-        MarketProperties properties = new MarketProperties(
-                5, new BigDecimal("1.00"), fields, new BigDecimal("3.00"), List.of(),
-                3, new BigDecimal("1.00"), FIRST_TRADE_FIELDS, 30, new BigDecimal("2.00"), new BigDecimal("7.00"));
-        MoveDetector off = new MoveDetector(repository, states, properties, JsonMapper.builder().build());
-        when(repository.findBetween(anyString(), any(), any(), anyList())).thenReturn(List.of(point("16:00:00", 10_000)));
-
-        List<Evaluation> evaluations = off.evaluate("TEST01", NOW, 10_400, raw("10000"));
-
-        assertThat(evaluations.get(1).outcome()).isEqualTo(Outcome.UNKNOWN);
-        assertThat(evaluations.get(0).outcome()).isEqualTo(Outcome.DETECTED);
-        // 전일 종가를 읽지 않으므로 오늘 등락률도 없다.
-        assertThat(evaluations.get(0).detection().todayChangePercent()).isNull();
-    }
-
     // ---- 오늘 등락률: 감지한 스냅샷 원문의 전일 종가 대비 (#66)
 
     @Test
@@ -261,9 +154,8 @@ class MoveDetectorTest {
         // 최근 구간에서는 10000 → 10100 (+1.00%)로 올랐지만 전일 종가 10306 대비로는 -2.00%다.
         when(repository.findBetween(anyString(), any(), any(), anyList())).thenReturn(List.of(point("16:00:00", 10_000)));
 
-        Detection detection = detector.evaluate("TEST01", NOW, 10_100, raw("10306")).get(0).detection();
+        Detection detection = detector.evaluate("TEST01", NOW, 10_100, raw("10306")).detection();
 
-        assertThat(detection.type()).isEqualTo(DetectionType.WINDOW);
         assertThat(detection.changePercent()).isEqualByComparingTo("1.00");
         assertThat(detection.todayChangePercent()).isEqualByComparingTo("-2.00");
     }
@@ -274,7 +166,7 @@ class MoveDetectorTest {
         when(repository.findBetween(anyString(), any(), any(), anyList())).thenReturn(List.of(point("16:00:00", 10_000)));
         String rawWithRate = "{\"fake\":{\"a\":10000,\"b\":10000,\"c\":12345,\"rate\":\"-9.99\"},\"price\":\"1\"}";
 
-        Detection detection = detector.evaluate("TEST01", NOW, 10_150, rawWithRate).get(0).detection();
+        Detection detection = detector.evaluate("TEST01", NOW, 10_150, rawWithRate).detection();
 
         assertThat(detection.todayChangePercent()).isEqualByComparingTo("1.50");
     }
@@ -284,15 +176,8 @@ class MoveDetectorTest {
         when(repository.findBetween(anyString(), any(), any(), anyList())).thenReturn(List.of(point("16:00:00", 10_000)));
 
         assertThat(window(10_200).detection().todayChangePercent()).isNull();
-        assertThat(detector.evaluate("TEST01", NOW, 10_200, raw("10000", "10100", "10200")).get(0).detection()
+        assertThat(detector.evaluate("TEST01", NOW, 10_200, raw("10000", "10100", "10200")).detection()
                 .todayChangePercent()).isNull();
-    }
-
-    @Test
-    void prevCloseDetectionCarriesItsOwnChangeAsTodayChange() {
-        Detection detection = prevClose(10_400, raw("10000")).detection();
-
-        assertThat(detection.todayChangePercent()).isEqualByComparingTo("4.00");
     }
 
     // ---- 기준값에서 뺄 이력: 첫 체결 전 응답, 연속 확인을 받지 못한 튄 점
@@ -396,5 +281,176 @@ class MoveDetectorTest {
         window(10_000);
 
         verify(repository).findLatestBetween("TEST01", NOW.minusMinutes(10), NOW.minusMinutes(5), 2, FIRST_TRADE_FIELDS);
+    }
+
+    // ---- 중·상 레벨과 비교 기준 시각(기본값 10분, 2%, 4%, 09:10)
+
+    private static OffsetDateTime at(String time) {
+        return OffsetDateTime.parse("2026-10-20T" + time + "+09:00");
+    }
+
+    private MoveDetector defaults() {
+        return detector(10, "2.00", "4.00", List.of("fake.a", "fake.b", "fake.c"));
+    }
+
+    @ParameterizedTest(name = "price {0} vs base 10000 -> {1}")
+    @org.junit.jupiter.params.provider.CsvSource({
+            "10199, CLEAR, ",
+            "10200, DETECTED, MID",
+            "10399, DETECTED, MID",
+            "10400, DETECTED, HIGH",
+            "9801,  CLEAR, ",
+            "9800,  DETECTED, MID",
+            "9601,  DETECTED, MID",
+            "9600,  DETECTED, HIGH"
+    })
+    void levelIsMidFromTwoPercentAndHighFromFourPercentInBothDirections(long price, Outcome outcome, MoveLevel level) {
+        when(repository.findBetween(anyString(), any(), any(), anyList())).thenReturn(List.of(point("15:55:00", 10_000)));
+
+        Evaluation evaluation = defaults().evaluate("TEST01", NOW, price, null);
+
+        assertThat(evaluation.outcome()).isEqualTo(outcome);
+        if (level != null) {
+            assertThat(evaluation.detection().level()).isEqualTo(level);
+            assertThat(evaluation.detection().thresholdPercent())
+                    .isEqualByComparingTo(level == MoveLevel.HIGH ? "4.00" : "2.00");
+        }
+    }
+
+    @Test
+    void theComparisonLooksBackTenMinutesByDefault() {
+        when(repository.findBetween(anyString(), any(), any(), anyList())).thenReturn(List.of());
+
+        defaults().evaluate("TEST01", NOW, 10_000, null);
+
+        verify(repository).findBetween("TEST01", NOW.minusMinutes(10), NOW, FIRST_TRADE_FIELDS);
+    }
+
+    @Test
+    void nothingIsJudgedBeforeTheBaselineStartTime() {
+        Evaluation evaluation = defaults().evaluate("TEST01", at("09:09:59"), 10_500, null);
+
+        assertThat(evaluation.outcome()).isEqualTo(Outcome.CLEAR);
+        verify(repository, never()).findBetween(anyString(), any(), any(), anyList());
+    }
+
+    @Test
+    void whenTenMinutesAgoIsBeforeTheBaselineStartTimeTheEarliestRowAfterItIsTheBaseline() {
+        // 09:05의 90원은 기준이 아니고, 09:10 이후 첫 시세 100원과 비교한다. 조회도 09:10부터만 한다.
+        when(repository.findBetween(anyString(), any(), any(), anyList())).thenReturn(List.of(point("09:11:00", 10_000)));
+
+        Evaluation high = defaults().evaluate("TEST01", at("09:15:00"), 10_400, null);
+        Evaluation mid = defaults().evaluate("TEST01", at("09:15:00"), 10_200, null);
+
+        verify(repository, org.mockito.Mockito.times(2)).findBetween("TEST01", at("09:10:00"), at("09:15:00"), FIRST_TRADE_FIELDS);
+        assertThat(high.detection().level()).isEqualTo(MoveLevel.HIGH);
+        assertThat(high.detection().previousPrice()).isEqualTo(10_000L);
+        assertThat(mid.detection().level()).isEqualTo(MoveLevel.MID);
+    }
+
+    @Test
+    void aPriceBeforeTheBaselineStartTimeIsNeverTheBaseline() {
+        // 09:05에 100원이던 종목이 09:15 이후 105원으로 이어져도, 09:10 이후 시세끼리 비교하므로 변동이 아니다.
+        when(repository.findBetween(anyString(), any(), any(), anyList())).thenReturn(List.of(
+                point("09:12:00", 10_500), point("09:13:00", 10_500), point("09:14:00", 10_500)));
+
+        assertThat(defaults().evaluate("TEST01", at("09:15:00"), 10_500, null).outcome()).isEqualTo(Outcome.CLEAR);
+    }
+
+    @Test
+    void fromTenMinutesPastTheBaselineStartTimeTheWindowIsTheFullTenMinutes() {
+        when(repository.findBetween(anyString(), any(), any(), anyList())).thenReturn(List.of());
+
+        defaults().evaluate("TEST01", at("09:20:00"), 10_000, null);
+        defaults().evaluate("TEST01", at("09:25:00"), 10_000, null);
+
+        verify(repository).findBetween("TEST01", at("09:10:00"), at("09:20:00"), FIRST_TRADE_FIELDS);
+        verify(repository).findBetween("TEST01", at("09:15:00"), at("09:25:00"), FIRST_TRADE_FIELDS);
+    }
+
+    @Test
+    void rowsBeforeTheBaselineStartTimeAreNotReadAsTheValuesBeforeTheWindow() {
+        // 창이 09:10에 잘려 있으면 그 앞 값은 없다. 맨 앞 행은 튄 점인지 알 수 없어 그대로 기준이 된다.
+        when(repository.findBetween(anyString(), any(), any(), anyList())).thenReturn(List.of(
+                point("09:11:00", 10_755), point("09:12:00", 10_000), point("09:13:00", 10_000)));
+
+        Evaluation evaluation = defaults().evaluate("TEST01", at("09:15:00"), 10_000, null);
+
+        assertThat(evaluation.detection().previousPrice()).isEqualTo(10_755L);
+        verify(repository, never()).findLatestBetween(anyString(), any(), any(), anyInt(), anyList());
+    }
+
+    @Test
+    void theValuesBeforeTheWindowAreReadOnlyDownToTheBaselineStartTime() {
+        when(repository.findBetween(anyString(), any(), any(), anyList())).thenReturn(List.of(
+                point("09:12:00", 10_755), point("09:13:00", 10_000)));
+        priorRows();
+
+        defaults().evaluate("TEST01", at("09:22:00"), 10_000, null);
+
+        verify(repository).findLatestBetween("TEST01", at("09:10:00"), at("09:12:00"), 2, FIRST_TRADE_FIELDS);
+    }
+
+    @Test
+    void emptyPrevCloseFieldsOnlyDropTheTodayChangeNotTheDetection() {
+        MoveDetector off = detector(5, "1.00", "3.00", List.of());
+        when(repository.findBetween(anyString(), any(), any(), anyList())).thenReturn(List.of(point("16:00:00", 10_000)));
+
+        Evaluation evaluation = off.evaluate("TEST01", NOW, 10_400, raw("10000"));
+
+        assertThat(evaluation.outcome()).isEqualTo(Outcome.DETECTED);
+        assertThat(evaluation.detection().level()).isEqualTo(MoveLevel.HIGH);
+        assertThat(evaluation.detection().todayChangePercent()).isNull();
+    }
+
+    @Test
+    void aMoveOnlyAgainstThePreviousCloseIsNotDetected() {
+        // 전날 마감가(10000) 대비 +10%여도 최근 구간이 제자리면 감지하지 않는다.
+        when(repository.findBetween(anyString(), any(), any(), anyList())).thenReturn(List.of(point("16:00:00", 11_000)));
+
+        Evaluation evaluation = detector.evaluate("TEST01", NOW, 11_000, raw("10000"));
+
+        assertThat(evaluation.outcome()).isEqualTo(Outcome.CLEAR);
+    }
+
+    // ---- 오늘 등락률에 쓰는 전일 종가: 후보 칸의 다수결
+
+    // 같은 값이 두 칸 이상이면 그 값을 쓰고, 아니면 오늘 등락률을 싣지 않는다.
+    static java.util.stream.Stream<Object[]> votes() {
+        return java.util.stream.Stream.of(
+                new Object[] {"세 칸이 같음", raw("10000", "10000", "10000"), 10_000L},
+                new Object[] {"첫 칸만 다름", raw("12345", "10000", "10000"), 10_000L},
+                new Object[] {"가운데 칸만 다름", raw("10000", "12345", "10000"), 10_000L},
+                new Object[] {"끝 칸만 다름", raw("10000", "10000", "12345"), 10_000L},
+                new Object[] {"한 칸이 비고 나머지 둘이 같음", raw("null", "10000", "10000"), 10_000L},
+                new Object[] {"한 칸이 숫자가 아니고 나머지 둘이 같음", raw("10000", "\"abc\"", "10000"), 10_000L},
+                new Object[] {"공백 붙은 문자열과 숫자가 같은 값", raw("\"  10000\"", "10000", "9999"), 10_000L},
+                new Object[] {"표기가 다른 같은 값", raw("\"10000.0\"", "10000", "9999"), 10_000L},
+                new Object[] {"세 칸이 모두 다름", raw("10000", "10100", "10200"), null},
+                new Object[] {"한 칸이 비고 나머지 둘이 다름", raw("null", "10000", "10100"), null},
+                new Object[] {"두 칸이 비고 한 칸만 있음", raw("null", "null", "10000"), null},
+                new Object[] {"두 칸이 숫자가 아니고 한 칸만 있음", raw("\"x\"", "10000", "\"y\""), null},
+                new Object[] {"칸이 모두 0", raw("0", "0", "0"), null},
+                new Object[] {"칸이 모두 음수", raw("-5", "-5", "-5"), null},
+                new Object[] {"칸이 모두 소수", raw("10000.5", "10000.5", "10000.5"), null},
+                new Object[] {"JSON이 아닌 응답", "<html>error</html>", null},
+                new Object[] {"빈 응답", "", null},
+                new Object[] {"응답 없음", null, null});
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @org.junit.jupiter.params.provider.MethodSource("votes")
+    void todayChangeUsesTheMajorityOfTheThreePrevCloseFieldsAndNeverBlocksTheDetection(String name, String raw, Long prevClose) {
+        when(repository.findBetween(anyString(), any(), any(), anyList())).thenReturn(List.of(point("16:00:00", 10_000)));
+
+        Evaluation evaluation = detector.evaluate("TEST01", NOW, 10_400, raw);
+
+        assertThat(evaluation.outcome()).isEqualTo(Outcome.DETECTED);
+        if (prevClose == null) {
+            assertThat(evaluation.detection().todayChangePercent()).isNull();
+        } else {
+            assertThat(evaluation.detection().todayChangePercent())
+                    .isEqualByComparingTo(ChangeRate.percent(prevClose, 10_400));
+        }
     }
 }

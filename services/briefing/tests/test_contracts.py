@@ -65,6 +65,23 @@ def test_move_sample_carries_detection_fields_and_older_form_still_valid():
     assert validate("market.move.v1.schema.json", older) == []
 
 
+def test_move_samples_carry_both_levels_and_moves_without_a_level_are_still_valid():
+    mid, high = sample("market.move.sample.json"), sample("market.move.high.sample.json")
+    assert (mid["payload"]["level"], high["payload"]["level"]) == ("mid", "high")
+    assert validate("market.move.v1.schema.json", mid) == [] and validate("market.move.v1.schema.json", high) == []
+
+    # 레벨 칸이 없던 옛 이벤트와 옛 감지 유형 값은 계속 읽는다.
+    for old_type in ("window", "prevClose", "prevCloseHigh"):
+        older = sample("market.move.sample.json")
+        del older["payload"]["level"]
+        older["payload"]["detectionType"] = old_type
+        assert validate("market.move.v1.schema.json", older) == []
+
+    broken = sample("market.move.sample.json")
+    broken["payload"]["level"] = "low"
+    assert validate("market.move.v1.schema.json", broken) != []
+
+
 def test_move_sample_carries_today_change_and_moves_without_it_are_still_read():
     current = sample("market.move.sample.json")
     assert isinstance(current["payload"]["todayChangePercent"], float)

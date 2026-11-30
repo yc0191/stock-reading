@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date
 from decimal import Decimal
 from typing import Any, Iterable, Mapping
 
@@ -47,6 +48,16 @@ class ReviewInput:
 
     calls: tuple[MorningCall, ...]
     note: str | None
+    moves: tuple[MoveRun, ...] | None
+    stock_names: tuple[tuple[str, str | None], ...] = ()
+
+
+@dataclass(frozen=True)
+class PrevDayMoves:
+    """아침 판이 작업 기록에서 읽은 전 거래일 급변동. day는 전 거래일(판 날짜 전 마지막 시장종합의 마감일)이고, moves가 None이면
+    읽지 못한 것이다. stock_names는 ReviewInput과 같은 뜻이다."""
+
+    day: date
     moves: tuple[MoveRun, ...] | None
     stock_names: tuple[tuple[str, str | None], ...] = ()
 

@@ -196,20 +196,24 @@ def _today_text(move: MoveRun) -> str:
     return _signed_percent(Decimal(str(value))) if value is not None else NO_DATA
 
 
-def _moves_lines(i: DailyInput) -> tuple[str, ...] | None:
-    if i.review is None:
-        return None
-    if i.review.moves is None:
+def moves_lines(i: DailyInput, moves: tuple[MoveRun, ...] | None,
+                stock_names: tuple[tuple[str, str | None], ...]) -> tuple[str, ...]:
+    """급변동 칸의 줄들(마감 후 판의 그날 급변동, 아침 판의 전 거래일 급변동 공통). 못 읽었으면 안내, 없으면 '없음'이다."""
+    if moves is None:
         return (MOVES_NOT_READ,)
-    if not i.review.moves:
+    if not moves:
         return (MOVES_NONE,)
-    names = {symbol: label_of(symbol, name) for symbol, name in i.review.stock_names}
+    names = {symbol: label_of(symbol, name) for symbol, name in stock_names}
     names.update({e.symbol: etf_name(e) for e in i.etfs or ()})
     cap = i.settings.max_move_lines
-    lines = [move_line(m, names) for m in i.review.moves[:cap]]
-    if len(i.review.moves) > cap:
-        lines.append(f"외 {len(i.review.moves) - cap}건")
+    lines = [move_line(m, names) for m in moves[:cap]]
+    if len(moves) > cap:
+        lines.append(f"외 {len(moves) - cap}건")
     return tuple(lines)
+
+
+def _moves_lines(i: DailyInput) -> tuple[str, ...] | None:
+    return None if i.review is None else moves_lines(i, i.review.moves, i.review.stock_names)
 
 
 def post_close_view(i: DailyInput, sections: tuple[Section, ...], output: DailyOutput | None) -> PostCloseView:

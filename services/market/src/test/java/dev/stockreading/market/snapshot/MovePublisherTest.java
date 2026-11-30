@@ -39,14 +39,14 @@ class MovePublisherTest {
         publisher = new MovePublisher(kafka, mapper, CLOCK);
     }
 
-    private static Detection detection(DetectionType type, long previous, long price, String change, OffsetDateTime startedAt) {
-        return new Detection(type, previous, price, new BigDecimal(change), new BigDecimal("1.00"), startedAt);
+    private static Detection detection(MoveLevel level, long previous, long price, String change, OffsetDateTime startedAt) {
+        return new Detection(level, previous, price, new BigDecimal(change), new BigDecimal("1.00"), startedAt);
     }
 
     @Test
     void publishedEventMatchesTheContractAndKeepsTheCorrelationId() throws IOException {
         OffsetDateTime startedAt = OffsetDateTime.parse("2026-10-20T15:58:00+09:00");
-        publisher.publish("TEST02", detection(DetectionType.WINDOW, 10_000, 9_850, "-1.50", startedAt),
+        publisher.publish("TEST02", detection(MoveLevel.MID, 10_000, 9_850, "-1.50", startedAt),
                 startedAt, AS_OF, "collect-2026-10-20T16:00:00+09:00");
 
         ArgumentCaptor<String> json = ArgumentCaptor.forClass(String.class);
@@ -63,12 +63,14 @@ class MovePublisherTest {
     }
 
     @Test
-    void windowEventCarriesTheDetectionTypeAndTheMoveStartAsAsOf() throws IOException {
+    void midEventCarriesTheLevelAndTheMoveStartAsAsOf() throws IOException {
         OffsetDateTime startedAt = OffsetDateTime.parse("2026-10-20T15:58:00+09:00");
-        publisher.publish("TEST02", detection(DetectionType.WINDOW, 10_000, 10_150, "1.50", startedAt), startedAt, AS_OF, "corr-1");
+        publisher.publish("TEST02", detection(MoveLevel.MID, 10_000, 10_150, "1.50", startedAt), startedAt, AS_OF, "corr-1");
 
         MovePayload payload = publishedPayload("TEST02");
 
+        assertThat(payload.level()).isEqualTo("mid");
+        // 감지 방식이 하나뿐이라 모든 새 이벤트가 옛 유형 1 값을 쓴다(전날 마감가 값이 아니다).
         assertThat(payload.detectionType()).isEqualTo("window");
         assertThat(payload.moveStartedAt()).isEqualTo("2026-10-20T15:58:00+09:00");
         assertThat(payload.asOf()).isEqualTo("2026-10-20T15:58:00+09:00");
@@ -76,13 +78,14 @@ class MovePublisherTest {
     }
 
     @Test
-    void prevCloseEventCarriesTheDetectionTypeAndTheFirstCrossingTime() throws IOException {
+    void highEventCarriesTheHighLevel() throws IOException {
         OffsetDateTime crossedAt = OffsetDateTime.parse("2026-10-20T09:30:00+09:00");
-        publisher.publish("TEST03", detection(DetectionType.PREV_CLOSE, 10_000, 10_400, "4.00", crossedAt), crossedAt, AS_OF, "corr-1");
+        publisher.publish("TEST03", detection(MoveLevel.HIGH, 10_000, 10_400, "4.00", crossedAt), crossedAt, AS_OF, "corr-1");
 
         MovePayload payload = publishedPayload("TEST03");
 
-        assertThat(payload.detectionType()).isEqualTo("prevClose");
+        assertThat(payload.level()).isEqualTo("high");
+        assertThat(payload.detectionType()).isEqualTo("window");
         assertThat(payload.moveStartedAt()).isEqualTo("2026-10-20T09:30:00+09:00");
         assertThat(payload.asOf()).isEqualTo("2026-10-20T09:30:00+09:00");
     }
@@ -90,7 +93,7 @@ class MovePublisherTest {
     @Test
     void eventCarriesTodayChangeWhenTheDetectionHasIt() throws IOException {
         OffsetDateTime startedAt = OffsetDateTime.parse("2026-10-20T15:59:00+09:00");
-        Detection detection = new Detection(DetectionType.WINDOW, 12_000, 12_120, new BigDecimal("1.00"),
+        Detection detection = new Detection(MoveLevel.MID, 12_000, 12_120, new BigDecimal("1.00"),
                 new BigDecimal("1.00"), startedAt, new BigDecimal("-2.00"));
         publisher.publish("TEST04", detection, startedAt, AS_OF, "corr-1");
 
@@ -100,7 +103,7 @@ class MovePublisherTest {
     @Test
     void eventLeavesTodayChangeOutWhenTheDetectionHasNone() throws IOException {
         OffsetDateTime startedAt = OffsetDateTime.parse("2026-10-20T15:59:00+09:00");
-        publisher.publish("TEST05", detection(DetectionType.WINDOW, 10_000, 10_150, "1.50", startedAt), startedAt, AS_OF, "corr-1");
+        publisher.publish("TEST05", detection(MoveLevel.MID, 10_000, 10_150, "1.50", startedAt), startedAt, AS_OF, "corr-1");
 
         ArgumentCaptor<String> json = ArgumentCaptor.forClass(String.class);
         verify(kafka).send(eq("market.move"), eq("TEST05"), json.capture());

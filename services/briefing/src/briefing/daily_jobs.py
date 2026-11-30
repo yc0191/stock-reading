@@ -32,7 +32,7 @@ from briefing.daily_inputs import EtfArticles, is_prev_close, member_issues, not
 from briefing.daily_relevance import split_related
 from briefing.daily_issue_notes import settle_rate_notes
 from briefing.daily_start import SEC_FILINGS_SOURCE, DailyStart
-from briefing.daily_review import MORNING_READ_FAILED, NO_ACTUAL_RATES, NO_MORNING_CALLS, ReviewInput, parse_calls
+from briefing.daily_review import MORNING_READ_FAILED, NO_ACTUAL_RATES, NO_MORNING_CALLS, PrevDayMoves, ReviewInput, parse_calls
 from briefing.daily_sections import (
     Section,
     EDITIONS_WITH_ETF_ARTICLES,
@@ -598,6 +598,8 @@ class DailyCore:
             prev_market=job.prev_market_data,
             settings=self.settings,
         )
+        if job.edition == EDITION_MORNING and job.prev_market_data is not None:
+            daily_input = replace(daily_input, prev_moves=self._read_prev_moves(job.prev_market_data))
         if job.edition in EDITIONS_WITH_ETF_ARTICLES:
             daily_input = self._with_etf_inputs(job, daily_input)
         if job.edition == EDITION_POST_CLOSE and daily_input.etfs and not daily_input.before_open(self.settings):
@@ -641,6 +643,16 @@ class DailyCore:
         # 전날 밤 변동이 자정 직후에 시작된 경우를 빼려고 작업 시작이 아닌 변동 시각으로 거른다
         moves = tuple(m for m in moves if m.move_at >= day_start) if moves is not None else None
         return ReviewInput(calls, note, moves)
+
+    def _read_prev_moves(self, prev_market: Background) -> PrevDayMoves:
+        """전 거래일(판 날짜 전 마지막 시장종합의 마감일) 하루의 급변동을 작업 기록에서 읽는다. 못 읽어도 판은 나간다."""
+        day = prev_market.fetched_at.astimezone(KST).date()
+        day_start = datetime.combine(day, time.min, tzinfo=KST)
+        day_end = day_start + timedelta(days=1)
+        moves = self.job_log.moves_between(day_start, day_end)
+        # 마감 후 판과 같이 작업 시작이 아닌 변동 시각으로 그날 것만 남긴다.
+        moves = tuple(m for m in moves if day_start <= m.move_at < day_end) if moves is not None else None
+        return PrevDayMoves(day, moves)
 
     def _with_etf_inputs(self, job: _DailyJob, daily_input: DailyInput) -> DailyInput:
         """ETF별 기사를 모아 입력에 더한다. 마감 후 판은 미국 구성 종목 이슈와 눈에 띄는 점 후보도 더한다."""
