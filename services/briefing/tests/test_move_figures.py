@@ -7,7 +7,8 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 from fake_anthropic import as_reply
-from briefing.jobs import ReportInput
+from briefing.config import DEFAULT_SETTINGS
+from briefing.move_job import ReportInput
 from briefing.move_figures import (
     KOSDAQ_NAME,
     KOSPI_NAME,
@@ -23,14 +24,9 @@ from briefing.move_figures import (
     us_close_summary,
     versus,
 )
-from briefing.report import (
-    FIGURE_REF_PREFIX,
-    LlmWriter,
-    briefing_event,
-    build_llm_input,
-    evidence_catalog,
-    figure_entries,
-)
+from briefing.move_evidence import FIGURE_REF_PREFIX, build_llm_input, evidence_catalog, figure_entries
+from briefing.report import LlmWriter
+from briefing.report_stage import briefing_event
 from briefing.sources import Background, CloseRate, PricePoint
 from contracts import validate
 
@@ -292,7 +288,7 @@ def test_a_cited_figure_reaches_the_event_and_passes_the_schema():
 
     i = report_input()
     report = LlmWriter(OneAnswer()).write(i)
-    event = briefing_event(i, report, AS_OF + timedelta(minutes=1)).value
+    event = briefing_event(i, report, AS_OF + timedelta(minutes=1), settings=DEFAULT_SETTINGS).value
 
     assert validate("briefing.generated.v1.schema.json", event) == []
     entries = event["payload"]["evidence"]

@@ -10,10 +10,15 @@
 
 ### 급변동 감지 (`market.move`)
 
-스냅샷마다 세 유형을 평가합니다. 유형 1(`window`)은 최근 이력의 가장 오래된 스냅샷과, 유형 2(`prevClose`)는 원문의 전일 종가(후보 칸 다수결)와 비교하며, 조건이 연속으로 확인될 때만 발행합니다. 레벨 상(`prevCloseHigh`)은 상 기준가와 비교합니다. 기준가는 그날 처음엔 전일 종가이고 상을 발행하면 그 발행 가격으로 바뀌며, 기준가 대비 위아래로 7%(`high-threshold-percent`) 이상이면 상입니다. 연속 확인과 가격 모임 규칙은 같고 종목 단위 재발행 간격은 적용하지 않고 종목별 마지막 발행 가격도 바꾸지 않으며(상은 window·prevClose의 재발행 판단에 영향이 없습니다), 한국 날짜가 바뀌면 전일 종가부터 다시 시작합니다. 상 이벤트의 `previousPrice`는 그때의 기준가, `changePercent`는 기준가 대비, `todayChangePercent`는 전일 종가 대비입니다. 중(`window`·`prevClose`)은 한 번 발행한 뒤에는 마지막 발행 가격에서 더 움직여야 다시 발행하고, 종목 단위 재발행 간격이 있습니다. 상태는 그날(한국 날짜) 것만 쓰며 `move_state` 테이블에 둡니다. 오늘 등락률(`todayChangePercent`)은 응답 칸을 옮기지 않고 코드가 계산합니다.
+스냅샷마다 "지금 가격 vs 10분 전 가격" 변동률 하나로 평가합니다(`window-minutes`). 비교 기준은 창에서 가장 오래된 스냅샷(첫 체결 전 응답과 연속 확인을 받지 못한 튄 점은 제외)이고, 그날 09:10(`baseline-start-time`) 이후 시세만 씁니다. 09:10 전에는 판단하지 않고, 10분 전이 09:10보다 이르면 09:10 이후 가장 이른 시세와 비교합니다. 변동의 절댓값이 2%(`window-mid-threshold-percent`) 이상 4%(`window-high-threshold-percent`) 미만이면 중, 4% 이상이면 상이며, 조건이 연속으로 확인될 때만 발행합니다. 전날 마감가 대비로는 감지하지 않습니다.
 
-- 규칙과 이유: `services/market/src/main/java/dev/stockreading/market/snapshot/`의 `MoveTracker`(발행 관문, 날짜 경계), `MoveDetector`(기준값, 튄 점, 첫 체결 전 응답, 전일 종가 다수결) 주석
-- 설정과 기본값: `services/market/src/main/resources/application.yml`의 `market.*`(`window-minutes`, `window-threshold-percent`, `prev-close-fields`, `prev-close-threshold-percent`, `open-price-fields`, `confirm-count`, `confirm-spread-percent`, `first-trade-fields`, `republish-interval-minutes`, `republish-exception-percent`, `high-threshold-percent`). 칸 경로 설정은 같은 파일 주석에 적힌 환경변수(`MARKET_PREV_CLOSE_FIELDS` 등)로 덮어쓸 수 있고, 빈 값일 때의 동작도 그 주석에 있습니다.
+- 중은 한 번 발행한 뒤 마지막 발행 가격에서 임계값(2%) 이상 더 움직여야 다시 발행하고, 같은 종목은 120분(`republish-interval-minutes`) 안에는 마지막 중 발행 가격에서 3%(`republish-exception-percent`) 이상 더 움직일 때만 다시 냅니다.
+- 상은 같은 종목에 2시간(`high-republish-interval-minutes`)에 한 번 냅니다. 상과 중의 간격은 따로 세므로 중 때문에 상이 막히지 않고, 상 간격에 막힌 4% 이상 변동은 중 관문이 허락하면 중으로 냅니다. 단 방금 상을 낸 같은 움직임(10분 비교값이 중 기준 아래로 내려간 적이 없는 동안)은 중으로 내리지 않고, 비교값이 기준 아래로 내려갔다 다시 올라온 새 움직임만 중으로 냅니다. 이 기억은 서비스 메모리에만 두므로 재시작하면 비워집니다.
+- 이벤트의 `level`(`mid`·`high`)이 레벨이고 `detectionType`은 항상 `window`입니다. 옛 값(`prevClose`, `prevCloseHigh`)은 옛 이벤트를 읽기 위해서만 스키마에 남겼습니다.
+- 상태는 그날(한국 날짜) 것만 쓰며 `move_state` 테이블에 둡니다. `todayChangePercent`는 감지와 무관한 표시용 값으로, 응답 칸을 옮기지 않고 전일 종가 후보 칸(`prev-close-fields`) 다수결로 코드가 계산합니다. 같은 칸을 데일리 판 하루 등락 대체값도 씁니다.
+
+- 규칙과 이유: `services/market/src/main/java/dev/stockreading/market/snapshot/`의 `MoveTracker`(발행 관문, 날짜 경계), `MoveDetector`(기준값, 튄 점, 첫 체결 전 응답, 09:10 기준, 오늘 등락률용 전일 종가 다수결) 주석
+- 설정과 기본값: `services/market/src/main/resources/application.yml`의 `market.*`(`window-minutes`, `window-mid-threshold-percent`, `window-high-threshold-percent`, `baseline-start-time`, `prev-close-fields`, `open-price-fields`, `confirm-count`, `confirm-spread-percent`, `first-trade-fields`, `republish-interval-minutes`, `republish-exception-percent`, `high-republish-interval-minutes`). 칸 경로 설정은 같은 파일 주석에 적힌 환경변수(`MARKET_PREV_CLOSE_FIELDS` 등)로 덮어쓸 수 있고, 빈 값일 때의 동작도 그 주석에 있습니다.
 - 메시지 모양: `contracts/events/market.move.v1.schema.json`
 
 ### 내부 조회 API
@@ -47,7 +52,7 @@ services/briefing/.venv/bin/python -m pytest -c scripts/pytest.ini scripts/tests
 ### 기준 파일 쓰기와 운영 반영
 
 1. 판정 기준을 `ops-checks/<이슈>-<시도>.yml`로 씁니다(형식은 `criteria.py`, 언제 쓰는지는 [incidents](../incidents/README.md)).
-2. 지표 SQL을 개발 DB에서 읽기 전용으로 먼저 돌려, 한 행 한 칸(0~1 비율 또는 빈 값)을 내는지 확인합니다.
+2. 지표 SQL을 개발 DB에서 읽기 전용으로 먼저 돌려, 한 행 한 칸(0~1 비율 또는 빈 값)을 내는지 확인합니다. 그날 운영 버전은 `current_setting('ops_checker.deploy_version')`으로 읽습니다(확인기가 지표마다 넣는 값, 이름의 원본은 `store.py`의 `DEPLOY_VERSION_SETTING`). 개발 DB에서 돌릴 때는 같은 트랜잭션에서 `set_config`로 먼저 넣습니다.
 3. 운영 배포 전에 머지해 이미지에 실려 나가게 합니다. 처음 운영에 반영할 때 할 일은 [`infra/deploy/README.md`](../../infra/deploy/README.md)의 "조치 판정 확인기 운영 반영"에 있습니다.
 
 ## 이메일 발송기 (`notifier`)

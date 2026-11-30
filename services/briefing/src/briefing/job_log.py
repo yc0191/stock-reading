@@ -21,21 +21,26 @@ from briefing.job_step import JobStep
 log = logging.getLogger("briefing.job_log")
 
 
-# 급변동 레벨. 시세처리기가 정한 감지 유형(market.move의 detectionType)만 본다: prevCloseHigh면 상, 그 밖(window, prevClose,
-# 감지 유형이 없는 이전 형식)은 중이다. 상은 리포트·메일을 만들고, 중은 LLM 없이 대표 기사만 작업 기록에 남긴다.
+# 급변동 레벨. 시세처리기가 정한 레벨 칸(market.move의 level)만 본다: high면 상, mid면 중이다. 칸이 없는 옛 이벤트(옛 작업 기록
+# 포함)는 감지 유형(detectionType)으로 읽는다: prevCloseHigh면 상, 그 밖(window, prevClose, 감지 유형도 없는 이전 형식)은 중이다.
+# 상은 리포트·메일을 만들고, 중은 LLM 없이 대표 기사만 작업 기록에 남긴다.
 DETECTION_PREV_CLOSE_HIGH = "prevCloseHigh"
 LEVEL_HIGH = "high"
 LEVEL_MID = "mid"
 
 
-def level_of(detection_type: str | None) -> str:
-    return LEVEL_HIGH if detection_type == DETECTION_PREV_CLOSE_HIGH else LEVEL_MID
+def level_of(level: str | None, detection_type: str | None = None) -> str:
+    if level is None:
+        return LEVEL_HIGH if detection_type == DETECTION_PREV_CLOSE_HIGH else LEVEL_MID
+    # 모르는 값은 중이다. 리포트와 메일은 상으로 정해진 값에만 나간다.
+    return LEVEL_HIGH if level == LEVEL_HIGH else LEVEL_MID
 
 
 def level_of_input(raw_input: str | None) -> str:
-    """job_run 입력(market.move 이벤트 JSON 글자)의 감지 유형으로 레벨을 정한다. 읽을 수 없으면 중이다."""
+    """job_run 입력(market.move 이벤트 JSON 글자)의 레벨 칸(없으면 감지 유형)으로 레벨을 정한다. 읽을 수 없으면 중이다."""
     try:
-        return level_of(json.loads(raw_input)["payload"].get("detectionType"))
+        payload = json.loads(raw_input)["payload"]
+        return level_of(payload.get("level"), payload.get("detectionType"))
     except (KeyError, TypeError, ValueError, AttributeError):
         return LEVEL_MID
 
@@ -111,8 +116,13 @@ REASON_REPRESENTATIVE_NONE = "no-article"
 # 재시작으로 끝나지 못한 작업의 실패 사유(job_run.failure_reason). 코드의 단계 실패 사유(ports.FailureReason)와 달리
 # 작업이 아니라 프로세스가 원인이라 여기에 둔다.
 REASON_INTERRUPTED = "interrupted_by_restart"
-# 장 시작~아침 판 시작 사이 급변동을 따로 보내지 않고 아침 판에 합쳤다(성공으로 끝난 작업의 사유이며 리포트는 없다)
+# 조회 결과를 작업에 넘기다 예상하지 못한 오류가 났다(job_run.failure_reason). 코드 결함이 원인이라 단계 실패 사유와 따로 둔다.
+REASON_RESULT_ERROR = "result_handling_error"
+# 장 시작~아침 판 시작 사이 급변동을 따로 보내지 않고 아침 판에 합쳤다(성공으로 끝난 작업의 사유이며 리포트는 없다).
+# 지금은 새로 쓰지 않고(아래 REASON_DROPPED_AT_MARKET_OPEN으로 바뀜) 예전 기록을 읽을 때만 쓴다.
 REASON_MERGED_INTO_MORNING = "merged_into_morning"
+# 장 시작~아침 판 시작 사이 급변동이라 리포트를 만들지 않고 버렸다(성공으로 끝난 작업의 사유이며 리포트는 없다). move_merge.py
+REASON_DROPPED_AT_MARKET_OPEN = "dropped_at_market_open"
 # 최종 본문에 인용한 근거가 하나도 없어 결과 이벤트를 발행하지 않았다. 작업 상태는 succeeded, 발행 이벤트는 없다.
 REASON_NO_EVIDENCE = "no_evidence"
 
@@ -181,7 +191,7 @@ class MoveRun:
     """급변동 작업 한 건(job_run 한 줄)에서 그날 요약에 필요한 값. change_percent는 변동 이벤트의 변동률(%)이다.
 
     today_change_percent는 전일 종가 대비 오늘 등락(%)이다. 이벤트의 todayChangePercent를 쓰고, 없을 때는 변동률이 전일 종가 대비인
-    prevClose 유형만 그 변동률을 쓰며, 그 밖에는 None이다. level은 이벤트의 감지 유형으로 정한다.
+    prevClose 유형만 그 변동률을 쓰며, 그 밖에는 None이다. level은 이벤트의 레벨 칸(없으면 감지 유형)으로 정한다.
     recorded가 True이면 레벨 중이 대표 기사 줄을 남긴 것이고, 그때 article이 None이면 '관련 기사 없음'이다."""
 
     job_id: str
@@ -206,19 +216,23 @@ def parse_move_run(job_id: str, raw_input: str, target: str, status: str, genera
     except (KeyError, TypeError, ValueError):
         return None
     percent = today = None
-    detection_type = None
+    detection_type = raw_level = None
     try:
         payload = json.loads(raw_input)["payload"]
         percent = float(payload["changePercent"])
         detection_type = payload.get("detectionType")
-        if payload.get("todayChangePercent") is not None:
-            today = float(payload["todayChangePercent"])
+        raw_level = payload.get("level")
+        raw_today = payload.get("todayChangePercent")
+        if raw_today is not None:
+            # 급변동 리포트(jobs.parse_move)와 같이 숫자가 아닌 값은 모르는 것으로 둔다. 글자 숫자도 바꾸지 않는다.
+            if isinstance(raw_today, (int, float)) and not isinstance(raw_today, bool):
+                today = float(raw_today)
         elif detection_type == "prevClose":
             today = percent
     except (KeyError, TypeError, ValueError, AttributeError):
         pass
     return MoveRun(job_id, symbol, move_at, percent, status, generated_by, failure_reason, today,
-                   level_of(detection_type))
+                   level_of(raw_level, detection_type))
 
 
 def with_representative(run: MoveRun, data: Mapping[str, Any]) -> MoveRun:
@@ -248,6 +262,9 @@ class JobLogPort(Protocol):
 
     def fail_unfinished(self, now: datetime) -> list[str]:
         """시작할 때 부른다. 진행 중으로 남은 이전 실행의 작업을 실패로 끝내고 그 작업 id를 돌려준다."""
+
+    def fail_if_running(self, job_id: str, reason: str, now: datetime) -> bool:
+        """작업이 아직 진행 중일 때만 실패로 끝낸다. 이미 끝난 작업은 그대로 둔다. 끝내 저장하지 못했으면 False."""
 
     def morning_outlooks(self, day: date) -> list[Mapping[str, Any]] | None:
         """그날(한국 시간) 아침 판이 남긴 etf-outlook 줄의 data를 기록이 늦은 것부터 돌려준다. 읽지 못하면 None."""
@@ -285,6 +302,9 @@ class DiscardJobLog:
 
     def fail_unfinished(self, now: datetime) -> list[str]:
         return []
+
+    def fail_if_running(self, job_id: str, reason: str, now: datetime) -> bool:
+        return True
 
     def morning_outlooks(self, day: date) -> list[Mapping[str, Any]] | None:
         return []

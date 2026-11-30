@@ -17,9 +17,8 @@ from briefing.daily_jobs import (
     DailyCore,
     range_start,
 )
-from briefing.daily_report import (
-    GENERATED_BY_LLM,
-    GENERATED_BY_RULE,
+from briefing.daily_report import GENERATED_BY_LLM, GENERATED_BY_RULE, DailyLlmWriter
+from briefing.daily_sections import (
     ITEM_ETF_ARTICLES,
     ITEM_ETFS,
     ITEM_ETFS_SPLIT_TITLE,
@@ -30,7 +29,6 @@ from briefing.daily_report import (
     ITEM_OPEN_FLOW,
     ITEM_US_INDEX,
     NO_DATA,
-    DailyLlmWriter,
 )
 from briefing.job_log import DiscardJobLog, EntryType, GeneratedBy, JobKind, JobLogEntry, RunStatus
 from briefing.llm import LlmCallError
@@ -537,6 +535,22 @@ def test_llm_failing_every_time_falls_back_to_the_rule_based_body_and_records_ll
     assert final.attempts == 3 and final.data["llm"]["input"]
 
 
+def test_an_etf_reason_does_not_point_to_a_rate_section_without_an_article(core):
+    # 금리 칸이 '기사 없음'인데 ETF 이유가 그 칸을 보라고 하면 메일에서 그 표시만 지운다.
+    output = json.loads(good_output("B1"))
+    output["etfs"][0]["reason"] = "미국 지수가 오른 영향을 줄 수 있습니다(환율·금리 이슈 참고)."
+    c, requests, _, _ = core(FakeLlm(json.dumps(output, ensure_ascii=False)))
+    c.on_collection_ready(tick(at=OPEN_AT), OPEN_AT)
+    c.api.reply(daily_response(etfs=[etf(open_flow=OPEN_FLOW)]), OPEN_AT)
+    c.api.reply(filings_response(), OPEN_AT)
+    answer_news(c, requests, OPEN_AT)
+
+    [event] = published(requests)
+    text = event.value["payload"]["text"]
+    assert "미국 지수가 오른 영향을 줄 수 있습니다(환율 이슈 참고)." in text
+    assert "금리 이슈 참고" not in text and "받은 자료에 금리 관련 기사가 없습니다." in text
+
+
 def test_insufficient_evidence_is_marked_in_the_body(core):
     llm = FakeLlm(json.dumps({"points": [], "insufficientEvidence": True}))
     c, requests, _, _ = core(llm)
@@ -671,7 +685,7 @@ def test_edition_is_not_published_when_its_log_could_not_be_saved(caplog):
     assert published(requests) == []
     assert "result event not published" in caplog.text and "TEST01" not in caplog.text
     assert "result was not saved" in caplog.text
-    assert not c.morning_in_progress(MORNING_AT.date())  # 작업은 정리되어 더 기다리지 않는다
+    assert c._jobs == {}  # 작업은 정리되어 더 기다리지 않는다
 
 
 def test_post_close_edition_also_leaves_its_lines_under_its_own_job_kind(core):

@@ -7,20 +7,16 @@ from typing import Any, Mapping
 
 from briefing.final_check import FinalCheck, FixCall, MailSentence, Source
 from briefing.job_log import JobLogPort
+from briefing.move_evidence import KIND_ARTICLE, build_llm_input, evidence_catalog, move_headline
+from briefing.move_prompts import OUTPUT_SCHEMA, system_prompt
 from briefing.report import (
-    KIND_ARTICLE,
-    OUTPUT_SCHEMA,
     Cause,
     InvalidOutput,
     LlmOutput,
     LlmWriter,
     ReportWriter,
-    build_llm_input,
-    evidence_catalog,
     llm_report,
-    move_headline,
     parse_output,
-    system_prompt,
     us_symbols_in_input,
 )
 from briefing.sentence_research import WHOLE_REPORT, MoveDraft, cause_text
@@ -61,7 +57,7 @@ class MoveFinalCheck:
         return as_of - s.evidence_window, as_of + s.delta
 
     def mail(self, draft: MoveDraft) -> tuple[str | None, str]:
-        return move_headline(draft.input), draft.report.text
+        return move_headline(draft.input, self.writer.settings), draft.report.text
 
     def fix_call(self, draft: MoveDraft, sentence: MailSentence) -> FixCall:
         # 처음 작성과 같은 지시문 블록을 써서 그 캐시를 읽고, 고치기 요청은 덧붙임 블록으로 보낸다.
@@ -79,7 +75,7 @@ class MoveFinalCheck:
         causes = list(draft.report.output.causes)
         for no, cause in fixed.items():
             causes[no - 1] = cause
-        return replace(draft, report=llm_report(draft.input, LlmOutput(tuple(causes), False)))
+        return replace(draft, report=llm_report(draft.input, LlmOutput(tuple(causes), False), self.writer.settings))
 
 
 def move_final_check(writer: ReportWriter, job_log: JobLogPort) -> FinalCheck | None:

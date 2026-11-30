@@ -7,16 +7,9 @@ import pytest
 
 from briefing.config import DailySettings
 from briefing.daily_jobs import DailyCore
-from briefing.daily_report import (
-    DailyInput,
-    DailyLlmWriter,
-    EtfDay,
-    InvalidDailyOutput,
-    POINT_REVIEW,
-    build_sections,
-    daily_text,
-    parse_post_close_output,
-)
+from briefing.daily_sections import DailyInput, EtfDay, build_sections
+from briefing.daily_report import DailyLlmWriter, daily_text
+from briefing.daily_output import InvalidDailyOutput, POINT_REVIEW, parse_post_close_output
 from briefing.daily_review import (
     MORNING_READ_FAILED,
     NO_ACTUAL_RATES,
@@ -246,6 +239,16 @@ def test_a_move_row_without_a_percent_keeps_the_row_and_one_without_a_target_is_
     assert parse_move_run("j1", move_input(), json.dumps({"symbol": "TEST01", "moveAt": "no"}), "running", None,
                           None) is None
 
+
+
+@pytest.mark.parametrize("value", ["-2.10", True, [1.0]])
+def test_a_move_row_with_a_non_numeric_today_change_reads_it_as_unknown_like_the_move_report(value):
+    # 급변동 리포트가 숫자가 아닌 오늘 등락을 없는 것으로 읽으므로, 그날 급변동 줄도 같은 값을 숫자로 바꾸지 않는다.
+    raw = json.dumps({"payload": {"symbol": "TEST01", "changePercent": -1.5, "detectionType": "window",
+                                  "todayChangePercent": value}})
+    run = parse_move_run("j1", raw, json.dumps(move_target("TEST01", "2026-10-20T10:15:00+09:00")),
+                         "succeeded", None, None)
+    assert (run.change_percent, run.today_change_percent, run.level) == (-1.5, None, "mid")
 
 # ---- 가상: 마감 후 판 한 건을 처음부터 끝까지 ----
 

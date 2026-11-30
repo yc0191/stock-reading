@@ -45,8 +45,7 @@ def test_b12_closed_post_close_records_holiday_without_computing(tmp_path):
 
 
 def test_b13_collected_post_close_computes_every_criteria_file(tmp_path):
-    criteria_file(tmp_path, 900, "a", metrics=metric_block("one", "SELECT one") + "\n" + metric_block("two", "SELECT two"),
-                  human="human:\n  - 확인할 것")
+    criteria_file(tmp_path, 900, "a", metrics=metric_block("one", "SELECT one") + "\n" + metric_block("two", "SELECT two"))
     criteria_file(tmp_path, 901, "b", metrics=metric_block("three", "SELECT three", ">= 0.5"))
     checker, store, query, results = setup(tmp_path, {"one": [(0.1,)], "two": [(0.9,)], "three": [(0.6,)]})
     assert checker.handle(notification()) == OK
@@ -55,7 +54,7 @@ def test_b13_collected_post_close_computes_every_criteria_file(tmp_path):
     assert [(r.issue, r.metric, r.verdict) for r in store.rows] == [(900, "one", "pass"), (900, "two", "fail"), (901, "three", "pass")]
     assert all(r.criteria_hash and r.threshold for r in store.rows)
     checks = body(results)["checks"]
-    assert [c["issue"] for c in checks] == [900, 901] and checks[0]["human"] == ["확인할 것"]
+    assert [c["issue"] for c in checks] == [900, 901] 
 
 
 def test_b14_same_event_id_twice_records_and_uploads_once(tmp_path):
@@ -121,15 +120,14 @@ def test_b18_upload_failure_on_a_holiday_is_also_an_error(tmp_path):
 
 
 def test_b19_result_file_has_only_the_agreed_fields_and_the_file_hash(tmp_path):
-    path = criteria_file(tmp_path, 900, "a", metrics=metric_block("m", "SELECT secret_table_name"), days=3,
-                         human="human:\n  - 사람 확인")
+    path = criteria_file(tmp_path, 900, "a", metrics=metric_block("m", "SELECT secret_table_name"), days=3)
     checker, store, _, results = setup(tmp_path, {"secret_table_name": [(0.25,)]})
     checker.handle(notification())
     doc = body(results)
     assert set(doc) == {"day", "edition", "status", "deploy_version", "checks"}
     assert (doc["day"], doc["edition"], doc["status"], doc["deploy_version"]) == ("2026-11-18", "post-close", "collected", VERSION)
     check = doc["checks"][0]
-    assert set(check) == {"issue", "attempt", "criteria_hash", "comment", "days", "metrics", "human"}
+    assert set(check) == {"issue", "attempt", "criteria_hash", "comment", "days", "metrics"}
     assert check["criteria_hash"] == hashlib.sha256(path.read_bytes()).hexdigest()
     assert check["metrics"] == [{"key": "m", "value": 0.25, "pass": "< 0.5", "verdict": "pass", "reason": None}]
     assert "secret_table_name" not in results.puts[0][1].decode()
@@ -168,3 +166,32 @@ def test_malformed_notifications_are_rejected_without_side_effects(tmp_path, bad
 def test_build_result_without_checks_is_valid_json():
     doc = json.loads(build_result(date(2026, 11, 18), "market-closed", "v", []))
     assert doc["checks"] == []
+
+
+class CountingTrigger:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def fire(self) -> bool:
+        self.calls += 1
+        return True
+
+
+def test_verdict_is_requested_only_after_the_result_file_is_uploaded(tmp_path):
+    criteria_file(tmp_path, 900, "a", metrics=metric_block("m", "SELECT m"))
+    for status, expected in (("collected", OK), ("market-closed", HOLIDAY)):
+        trigger = CountingTrigger()
+        checker = Checker(FakeStore(), FakeQuery({"SELECT m": [(0.1,)]}), FakeResults(), tmp_path, VERSION,
+                          clock=lambda: NOW, trigger=trigger)
+        assert checker.handle(notification(status=status)) == expected
+        assert trigger.calls == 1
+        assert checker.handle(notification(status=status)) == DUPLICATE   # 같은 알림을 다시 받아도 다시 부르지 않는다
+        assert trigger.calls == 1
+
+    trigger = CountingTrigger()
+    checker = Checker(FakeStore(), FakeQuery({"SELECT m": [(0.1,)]}), FakeResults(fail=True), tmp_path, VERSION,
+                      clock=lambda: NOW, trigger=trigger)
+    assert checker.handle(notification()) == FAILED
+    assert checker.handle(notification(edition="morning")) == IGNORED
+    assert checker.handle(notification(scheduled="2026-11-17T16:30:00+09:00")) == STALE
+    assert trigger.calls == 0

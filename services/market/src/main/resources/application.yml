@@ -30,37 +30,40 @@ spring:
         interceptor.classes: dev.stockreading.market.trace.CorrelationIdProducerInterceptor
 
 market:
-  # 유형 1(window): 최근 window-minutes분 이력의 가장 오래된 스냅샷 대비 변동의 절댓값이 이 값(%) 이상이면 "변동"으로 본다.
-  window-minutes: 5
-  window-threshold-percent: 3.00
-  # 유형 2(prevClose): 응답 원문(raw)의 전일 종가 필드 대비 변동의 절댓값이 이 값(%) 이상이면 "변동"으로 본다.
-  # prev-close-fields는 시세 응답의 전일 종가 후보 항목 세 개다. 제공자가 이 항목들을 하루 안에서도 깨뜨려 보내서(2026-11-04 확인)
-  # 한 항목만 믿지 않고, 두 항목 이상이 같은 값일 때만 그 값을 전일 종가로 쓴다. 다수가 없으면 그 스냅샷은 유형 2를 판단하지 않는다.
-  # MARKET_PREV_CLOSE_FIELDS를 쉼표로 이은 경로(원문 루트 기준 점 경로)로 주면 바꾸고, 빈 값으로 주면 유형 2를 끈다.
-  # 데일리 판 자료 응답의 하루 등락 대체값(일봉이 없을 때 장중 시세로 계산)도 같은 칸을 같은 규칙으로 읽으며, 빈 값이면 대체값도 싣지 않는다.
+  # 급변동은 "지금 가격 vs window-minutes분 전 가격" 변동률 하나로 본다. 창에서 가장 오래된 사용할 수 있는 스냅샷이 기준이고,
+  # 변동의 절댓값이 window-mid-threshold-percent(%) 이상 window-high-threshold-percent(%) 미만이면 중, 그 이상이면 상이다.
+  window-minutes: 10
+  window-mid-threshold-percent: 2.00
+  window-high-threshold-percent: 4.00
+  # 기준으로 쓰는 시세는 그날(한국 시각) 이 시각 이후 것만이다. 장 시작 직후 시가 튐을 잡지 않으려고 이 시각 전에는 급변동을 판단하지 않고,
+  # 10분 전이 이 시각보다 이르면 이 시각 이후 가장 이른 시세를 기준으로 비교한다(10분보다 짧은 구간).
+  baseline-start-time: "09:10"
+  # 전일 종가 후보 항목 세 개. 급변동 감지에는 쓰지 않고 market.move의 오늘 등락률(todayChangePercent)과 데일리 판 자료 응답의
+  # 하루 등락 대체값(일봉이 없을 때 장중 시세로 계산)에만 쓴다. 제공자가 이 항목들을 하루 안에서도 깨뜨려 보내서(2026-11-04 확인)
+  # 한 항목만 믿지 않고, 두 항목 이상이 같은 값일 때만 그 값을 전일 종가로 쓴다. 다수가 없으면 두 값을 싣지 않는다.
+  # MARKET_PREV_CLOSE_FIELDS를 쉼표로 이은 경로(원문 루트 기준 점 경로)로 주면 바꾸고, 빈 값으로 주면 두 값을 싣지 않는다.
   prev-close-fields: ${MARKET_PREV_CLOSE_FIELDS:dataBody.bdy_cls_prc,dataBody.sprc,dataBody.krx_bdy_clpr}
-  prev-close-threshold-percent: 5.00
   # 개장 흐름(아침 판)이 시세 응답 원문에서 시가를 읽는 칸. 앞에서부터 처음 읽히는 값을 쓰고, 읽히는 값이 없으면 09:00 이후 첫 스냅샷 가격을 시가로 쓴다.
   # MARKET_OPEN_PRICE_FIELDS를 쉼표로 이은 경로(원문 루트 기준 점 경로)로 주면 바꾼다.
   open-price-fields: ${MARKET_OPEN_PRICE_FIELDS:dataBody.opn_prc}
-  # 두 유형 모두 변동 조건이 받은 스냅샷 기준으로 이 건수만큼 연속 이어질 때만 발행한다(빠진 초는 세지 않는다).
-  # 현재가 한 건이 튀었다 돌아오는 가짜 변동을 거른다. 연속 확인을 받지 못한 튄 점은 유형 1의 기준값으로도 쓰지 않는다.
+  # 변동 조건이 받은 스냅샷 기준으로 이 건수만큼 연속 이어질 때만 발행한다(빠진 초는 세지 않는다).
+  # 현재가 한 건이 튀었다 돌아오는 가짜 변동을 거른다. 연속 확인을 받지 못한 튄 점은 비교 기준값으로도 쓰지 않는다.
   confirm-count: 3
   # 연속 확인한 마지막 confirm-count건의 가격이 가장 낮은 가격 대비 이 값(%) 안에 모여 있어야 발행한다. 조건이 이미 이어지던 종목에
   # 현재가 한 건만 튀어 오면 조건만 세서는 그 값이 바로 발행되고, 제자리로 돌아온 값도 튄 값 대비 크게 움직여 다시 발행된다.
   # 진짜로 이어지는 움직임은 가격이 모이는 대로 발행되며, 몇 초 안에 돌아오는 순간 등락은 발행하지 않는다.
   confirm-spread-percent: 1.00
-  # 장 시작 직후 첫 체결 전 응답(현재가가 전일 종가 그대로)을 알아보는 원문 칸. 모든 칸 값이 0이면 유형 1의 기준값에서 뺀다.
+  # 장 시작 직후 첫 체결 전 응답(현재가가 전일 종가 그대로)을 알아보는 원문 칸. 모든 칸 값이 0이면 비교 기준값에서 뺀다.
   # MARKET_FIRST_TRADE_FIELDS를 쉼표로 이은 경로로 주면 바꾸고, 빈 값으로 주면 거르지 않는다.
   first-trade-fields: ${MARKET_FIRST_TRADE_FIELDS:dataBody.acml_vlm,dataBody.opn_prc}
-  # 한 종목의 market.move를 발행한 뒤 이 시간(분) 동안은 유형과 상관없이 같은 종목을 다시 발행하지 않는다. 0이면 끈다.
-  # 단 마지막 발행 가격 대비 republish-exception-percent(%) 이상 더 움직이면 간격 안이라도 발행한다.
+  # 중: 한 종목의 중을 발행한 뒤 이 시간(분) 동안은 같은 종목의 중을 다시 발행하지 않는다. 0이면 끈다.
+  # 단 마지막 중 발행 가격 대비 republish-exception-percent(%) 이상 더 움직이면 간격 안이라도 발행한다.
   republish-interval-minutes: 120
   republish-exception-percent: 3.00
-  # 레벨 상(prevCloseHigh): 상 기준가 대비 위아래로 이 값(%) 이상 움직이면 상이다. 기준가는 그날 처음엔 전일 종가이고,
-  # 상을 발행하면 그 발행 가격으로 바뀌며, 다음 날은 전일 종가부터 다시 시작한다. 연속 확인과 가격 모임 규칙은 다른 유형과 같고
-  # 종목별 재발행 간격(republish-interval-minutes)은 적용하지 않고 상은 종목별 마지막 발행 가격을 바꾸지 않는다. 전일 종가 칸(prev-close-fields)을 비우면 상도 꺼진다.
-  high-threshold-percent: 7.00
+  # 상: 한 종목의 상을 발행한 뒤 이 시간(분) 동안은 같은 종목의 상을 다시 발행하지 않는다(예외 비율 없음). 중 간격과 따로 센다.
+  # 상 크기 변동이 이 간격에 막히면 중 간격이 허락할 때 중으로 낸다. 단 방금 상을 낸 같은 움직임(10분 비교값이 중 기준 아래로
+  # 내려간 적 없음)은 중으로 내리지 않는다. 0 이하로 두지 않는다.
+  high-republish-interval-minutes: 120
   context:
     # 배경 자료 응답(market.context)의 안전 상한. 요청값의 원본은 브리핑 설정이고, 요청이 이보다 크면 이 값까지만 준다.
     # 받은 시각이 기준 시각보다 이 기간 넘게 이른 자료는 없음으로 본다(해외 등락률은 장 마감 시각 기준).

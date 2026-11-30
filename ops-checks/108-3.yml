@@ -1,0 +1,24 @@
+# #108 장 시작 급변동 버리기, 시도 3. 지표와 통과값은 이슈의 "시도 3 · 판정 기준" 댓글을 옮긴 것이다.
+# 시도 2(09:00~09:10 급변동 작업이 모두 버림으로 끝났는지)는 운영에서 재기 전에 #121이 들어와 잴 대상이 없어져 재지 않고 끝났다.
+# #121부터 시세처리기는 그날 baseline-start-time(09:10) 전 시세를 기준으로 쓰지 않고 그 전에는 급변동을 판단하지 않는다.
+# 그래서 이번 시도는 09:00~09:10에 생긴 급변동이 아예 없는지 잰다. 브리핑의 버림(move_merge.py)은 그대로 남은 안전장치다.
+# 확인기는 마감 후 판 시작 알림 때 돌므로 그날 장은 이미 끝나 있다. 그래서 오늘을 잰다.
+# 변동 시각은 작업 기록(job_run)의 input인 market.move 원문의 payload.asOf다(브리핑이 구간을 가르는 시각과 같다).
+issue: 108
+attempt: 3
+fix_commit: "a8dd24d"
+days: 2
+metrics:
+  - key: open_move_ratio
+    # 오늘 급변동 작업 중 변동 시각이 09:00~09:10인 작업의 비율. 통과는 0(장 시작 구간 급변동이 생기지 않음).
+    # 0보다 크면 실패. 오늘 급변동 작업이 하나도 없으면 비워 판정 보류한다.
+    sql: >-
+      WITH day AS (SELECT (now() AT TIME ZONE 'Asia/Seoul')::date::timestamp AT TIME ZONE 'Asia/Seoul' AS start),
+      win AS (SELECT day.start + INTERVAL '9 hours' AS start FROM day),
+      moves AS (SELECT (r.input -> 'payload' ->> 'asOf')::timestamptz AS as_of FROM briefing.job_run r, day
+        WHERE r.job_kind = 'move' AND r.started_at >= day.start)
+      SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM moves) THEN NULL
+        ELSE (SELECT count(*) FROM moves, win
+          WHERE moves.as_of >= win.start AND moves.as_of < win.start + INTERVAL '10 minutes')::numeric
+          / (SELECT count(*) FROM moves) END
+    pass: "== 0"

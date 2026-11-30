@@ -6,34 +6,28 @@ from decimal import Decimal
 from typing import Callable
 
 from briefing.compose import KST, label_of
-from briefing.daily_report import (
+from briefing.daily_sections import (
     DAILY_DISCLAIMER,
     DAILY_INSUFFICIENT,
     ITEM_ETFS,
     ITEM_KR_TODAY,
     MINUS,
     NO_DATA,
-    POINT_ETF,
-    POINT_FX,
-    POINT_NOTABLE,
-    POINT_RATE,
-    POINT_REVIEW,
     DailyInput,
-    DailyOutput,
     Entry,
     Section,
     etf_line,
-    conclusion,
     fallback_note,
     etf_groups,
     etf_name,
-    headline,
     member_line,
-    section_title,
 )
+from briefing.daily_output import POINT_ETF, POINT_FX, POINT_NOTABLE, POINT_RATE, POINT_REVIEW, DailyOutput
+from briefing.daily_report import conclusion, headline, section_title
 from briefing.daily_review import NOT_COMPARED, review_tally_line
 from briefing.job_log import (
     LEVEL_HIGH,
+    REASON_DROPPED_AT_MARKET_OPEN,
     REASON_MERGED_INTO_MORNING,
     REASON_NO_EVIDENCE,
     MoveRun,
@@ -63,8 +57,10 @@ MOVES_TITLE = "그날 급변동"
 MOVES_NONE = "없음"
 MOVES_NOT_READ = "기록을 읽지 못했습니다"
 # 급변동 결과 표시. 상은 리포트·메일 결과, 중은 대표 기사다. 모르는 상태 값은 그대로 보인다.
-# 따로 리포트를 만들지 않고 아침 판이 개장 흐름으로 담은 급변동
+# 따로 리포트를 만들지 않고 아침 판이 개장 흐름으로 담은 급변동(예전 기록)
 MOVE_MERGED_TEXT = "아침 판에 합침"
+# 장 시작~아침 판 시작 사이라 리포트를 만들지 않고 버린 급변동(move_merge.py)
+MOVE_DROPPED_TEXT = "장 시작 구간이라 보내지 않음"
 MOVE_MAIL_SENT_TEXT = "메일 보냄"
 MOVE_RESULT_TEXT = {RunStatus.SUCCEEDED.value: "성공", RunStatus.FAILED.value: "실패", RunStatus.RUNNING.value: "진행 중"}
 MOVE_NO_ARTICLE_TEXT = "관련 기사 없음"
@@ -175,6 +171,8 @@ def move_line(move: MoveRun, names: dict[str, str]) -> str:
     succeeded = move.status == RunStatus.SUCCEEDED.value
     if succeeded and move.failure_reason == REASON_MERGED_INTO_MORNING:
         return f"{head} · {MOVE_MERGED_TEXT}"
+    if succeeded and move.failure_reason == REASON_DROPPED_AT_MARKET_OPEN:
+        return f"{head} · {MOVE_DROPPED_TEXT}"
     if succeeded and move.failure_reason == REASON_NO_EVIDENCE:
         return f"{head} · 근거 없어 보내지 않음"
     # 레벨 중이어도 리포트를 만든 작업(중 규칙이 생기기 전 기록)은 상처럼 보인다.
@@ -198,20 +196,24 @@ def _today_text(move: MoveRun) -> str:
     return _signed_percent(Decimal(str(value))) if value is not None else NO_DATA
 
 
-def _moves_lines(i: DailyInput) -> tuple[str, ...] | None:
-    if i.review is None:
-        return None
-    if i.review.moves is None:
+def moves_lines(i: DailyInput, moves: tuple[MoveRun, ...] | None,
+                stock_names: tuple[tuple[str, str | None], ...]) -> tuple[str, ...]:
+    """급변동 칸의 줄들(마감 후 판의 그날 급변동, 아침 판의 전 거래일 급변동 공통). 못 읽었으면 안내, 없으면 '없음'이다."""
+    if moves is None:
         return (MOVES_NOT_READ,)
-    if not i.review.moves:
+    if not moves:
         return (MOVES_NONE,)
-    names = {symbol: label_of(symbol, name) for symbol, name in i.review.stock_names}
+    names = {symbol: label_of(symbol, name) for symbol, name in stock_names}
     names.update({e.symbol: etf_name(e) for e in i.etfs or ()})
     cap = i.settings.max_move_lines
-    lines = [move_line(m, names) for m in i.review.moves[:cap]]
-    if len(i.review.moves) > cap:
-        lines.append(f"외 {len(i.review.moves) - cap}건")
+    lines = [move_line(m, names) for m in moves[:cap]]
+    if len(moves) > cap:
+        lines.append(f"외 {len(moves) - cap}건")
     return tuple(lines)
+
+
+def _moves_lines(i: DailyInput) -> tuple[str, ...] | None:
+    return None if i.review is None else moves_lines(i, i.review.moves, i.review.stock_names)
 
 
 def post_close_view(i: DailyInput, sections: tuple[Section, ...], output: DailyOutput | None) -> PostCloseView:

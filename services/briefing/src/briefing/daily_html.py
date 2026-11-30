@@ -14,19 +14,11 @@ from html import escape
 from urllib.parse import urlparse
 
 from briefing.daily_chart import CHART_ALT
-from briefing.daily_report import (
-    DAILY_DISCLAIMER,
-    DAILY_INSUFFICIENT,
-    ITEM_RESEARCH,
-    MINUS,
-    DailyInput,
-    DailyOutput,
-    Section,
-    conclusion,
-    headline,
-    section_title,
-)
+from briefing.daily_sections import DAILY_DISCLAIMER, DAILY_INSUFFICIENT, ITEM_RESEARCH, MINUS, DailyInput, Section
+from briefing.daily_output import DailyOutput
+from briefing.daily_report import conclusion, headline, section_title
 from briefing.daily_morning import (
+    PREV_MOVES_TITLE,
     FX_RATE_TITLE,
     KR_PREV_TITLE,
     NO_OVERNIGHT,
@@ -312,6 +304,9 @@ def render_html(i: DailyInput, sections: tuple[Section, ...], output: DailyOutpu
     parts = [f'<h1 style="{TITLE_STYLE}">{escape(title)}</h1>', _p(RANGE_STYLE, escape(scope))]
     v = morning_view(i, sections, output)
     parts.extend(_morning_body(v, charts) if v.has_output and not v.insufficient else _rule_based_morning(sections, v))
+    if v.prev_moves is not None:
+        parts.append(_p(HEADING_STYLE, f"■ {escape(PREV_MOVES_TITLE)}"))
+        parts.append(_list(v.prev_moves))
     parts.append(_p(DISCLAIMER_STYLE, escape(DAILY_DISCLAIMER)))
     if v.groups:
         parts.append(_p(SMALL_STYLE, escape(OUTLOOK_NOTE)))

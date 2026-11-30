@@ -61,10 +61,12 @@ def move(event_id=JOB_ID, symbol="TEST01", as_of=T, legacy=False, detection="pre
     event = sample("market.move.sample.json")
     event["eventId"] = event_id
     event["payload"]["detectionType"] = detection
+    # 레벨은 레벨 칸으로 정한다. 기본(prevCloseHigh)은 상으로 둔다.
+    event["payload"]["level"] = "high" if detection == "prevCloseHigh" else "mid"
     event["payload"]["symbol"] = symbol
     event["payload"]["asOf"] = as_of.isoformat()
     if legacy:
-        del event["payload"]["detectionType"], event["payload"]["moveStartedAt"]
+        del event["payload"]["detectionType"], event["payload"]["moveStartedAt"], event["payload"]["level"]
     return json.dumps(event)
 
 
@@ -347,8 +349,10 @@ def test_next_deadline_reports_the_earliest_timer(core, rec):
 
 def test_core_does_not_import_kafka():
     import briefing.config, briefing.events, briefing.jobs, briefing.llm, briefing.ports, briefing.sources  # noqa: E401
+    import briefing.move_job
 
-    for module in (briefing.config, briefing.events, briefing.jobs, briefing.llm, briefing.ports, briefing.sources):
+    for module in (briefing.config, briefing.events, briefing.jobs, briefing.move_job, briefing.llm, briefing.ports,
+                   briefing.sources):
         source = open(module.__file__, encoding="utf-8").read()
         assert "confluent_kafka" not in source
 
@@ -377,7 +381,7 @@ def etf_context(seq=1, etf=ETF, job_id=JOB_ID):
 
 
 def research_completed(job_id=JOB_ID, incomplete=(), started_at=T + DELTA, rid=None):
-    from briefing.jobs import early_research_id
+    from briefing.move_job import early_research_id
     event = sample("news.stored.sample.json")
     event["payload"].update(jobType="research-news", startedAt=started_at.isoformat(),
                             incompleteSymbols=list(incomplete), researchJobId=rid or early_research_id(job_id))
@@ -580,7 +584,7 @@ def test_a_job_that_is_already_fetching_does_not_start_early_research(core, rec)
 
 
 def test_early_queries_are_capped_deduplicated_and_skip_nameless_or_oversized_members():
-    from briefing.jobs import early_queries
+    from briefing.move_job import early_queries
     from briefing.research import MAX_QUERY_LENGTH
     from briefing.sources import EtfInfo, EtfMember
     members = (EtfMember("KR", "A", 1, "가"), EtfMember("KR", "B", 2, None), EtfMember("KR", "C", 3, "가"),

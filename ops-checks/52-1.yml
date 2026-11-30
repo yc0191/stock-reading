@@ -1,0 +1,32 @@
+# #52 운영 지표로 조치 자동 판정, 시도 1. 지표와 통과값은 이슈의 "시도 1 · 판정 기준" 댓글을 옮긴 것이다.
+# 확인기 자신이 장날마다 끝까지 돌고 지표를 계산하는지 잰다. 확인기는 지표를 다 계산한 뒤에 그날 장부(ops.check_run) 줄을
+# 한 번에 넣으므로(store.py) 오늘 줄은 볼 수 없고, 중간에 죽은 날은 줄이 없다. 그래서 바로 앞 평일의 마감 후 줄을 본다.
+# 확인기는 휴장일에도 휴장 줄(market-closed)을 남기므로, 앞 평일에 줄이 없으면 확인기가 끝까지 돌지 못한 날이다.
+# 판정 워크플로를 바로 부르는 것(#113, dispatch.py)은 로그에만 남아 SQL로 잴 수 없어 지표로 두지 않는다.
+issue: 52
+attempt: 1
+fix_commit: "0ff7766"
+days: 2
+metrics:
+  - key: prev_run_error
+    # 앞 평일 마감 후 확인기 줄이 없거나 오류로 끝났으면 1, 정상이면 0. 앞 평일이 휴장이면 비워 판정 보류.
+    sql: >-
+      WITH today AS (SELECT (now() AT TIME ZONE 'Asia/Seoul')::date AS d),
+      prev_day AS (SELECT d - CASE extract(isodow FROM d) WHEN 1 THEN 3 WHEN 7 THEN 2 ELSE 1 END AS d FROM today),
+      prev AS (SELECT market_status, outcome FROM ops.check_run, prev_day
+        WHERE day = prev_day.d AND edition = 'post-close' ORDER BY started_at DESC LIMIT 1)
+      SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM prev) THEN 1
+        WHEN (SELECT market_status = 'market-closed' FROM prev) THEN NULL
+        WHEN (SELECT outcome IS DISTINCT FROM 'ok' FROM prev) THEN 1 ELSE 0 END
+    pass: "== 0"
+  - key: prev_metric_error_ratio
+    # 앞 평일 마감 후 실행에서 계산한 지표 중 SQL 오류(error)로 끝난 지표의 비율. 줄이나 계산한 지표가 없으면 비워 판정 보류.
+    sql: >-
+      WITH today AS (SELECT (now() AT TIME ZONE 'Asia/Seoul')::date AS d),
+      prev_day AS (SELECT d - CASE extract(isodow FROM d) WHEN 1 THEN 3 WHEN 7 THEN 2 ELSE 1 END AS d FROM today),
+      prev AS (SELECT id FROM ops.check_run, prev_day
+        WHERE day = prev_day.d AND edition = 'post-close' AND market_status = 'collected' ORDER BY started_at DESC LIMIT 1),
+      results AS (SELECT r.verdict FROM ops.check_result r JOIN prev ON r.run_id = prev.id)
+      SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM results) THEN NULL
+        ELSE (SELECT count(*) FROM results WHERE verdict = 'error')::numeric / (SELECT count(*) FROM results) END
+    pass: "== 0"

@@ -68,3 +68,4 @@ class PostgresMemberStore:
         # 판은 ETF가 중심이라 국내 ETF가 없는 멤버에게는 지금처럼 판을 짜지 않는다(주식만 있는 멤버는 받는 사람이 아니다).
         return tuple(MemberPortfolio(member_id, tuple(items), tuple(stocks.get(member_id, ())))
                      for member_id, items in etfs.items())
+

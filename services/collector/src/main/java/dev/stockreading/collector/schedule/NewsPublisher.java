@@ -94,6 +94,7 @@ class NewsPublisher {
 
     /**
      * 재검색 요청 하나를 처리한다. 검색어마다 기존 수집(같은 하루 호출 상한, 같은 거르기·중복 합치기)을 거치고,
+     * 최근 검색한 검색어는 그 결과를 다시 쓴다(NewsCollector.researchWithStatus).
      * 기사 태그는 요청의 종목 하나다. 완료 알림의 scheduledFor 는 요청 시각이다.
      */
     void publishResearch(String correlationId, String requestedAt, String researchJobId, String symbol,
@@ -104,10 +105,10 @@ class NewsPublisher {
         NewsCollection collection;
         if (newsQueries.isEmpty()) {
             // 쓸 검색어가 없으면 아무것도 찾지 못한 것이다. 브리핑이 결과 없음으로 판단하도록 못 모은 종목으로 알린다.
-            collection = new NewsCollection(List.of(), Set.of(symbol), OffsetDateTime.now(clock));
+            collection = new NewsCollection(List.of(), Set.of(symbol), OffsetDateTime.now(clock), 0, 0);
         } else {
             try {
-                collection = collector.collectWithStatus(newsQueries);
+                collection = collector.researchWithStatus(newsQueries);
             } catch (RuntimeException e) {
                 // 정기 수집과 달리 브리핑이 이 완료 알림을 기다리므로, 실패해도 그 종목을 못 모은 것으로 알린다.
                 log.warn("news research collect failed corr={} jobId={} errorType={}",
@@ -179,7 +180,7 @@ class NewsPublisher {
 
         CompletableFuture<Void> allSettled = CompletableFuture.allOf(settled.toArray(new CompletableFuture[0]));
         Runnable sendCompletion = () -> publishCompleted(
-                jobType, researchJobId, correlationId, scheduledFor, collection.startedAt(), confirmed, incomplete);
+                jobType, researchJobId, correlationId, scheduledFor, collection, confirmed, incomplete);
         if (allSettled.isDone()) {
             sendCompletion.run();
         } else {
@@ -190,7 +191,7 @@ class NewsPublisher {
     }
 
     private void publishCompleted(String jobType, String researchJobId, String correlationId, String scheduledFor,
-            OffsetDateTime startedAt, Set<String> articleEventIds, Set<String> incomplete) {
+            NewsCollection collection, Set<String> articleEventIds, Set<String> incomplete) {
         try {
             OffsetDateTime finishedAt = OffsetDateTime.now(clock);
             List<String> eventIds = new ArrayList<>(new TreeSet<>(articleEventIds));
@@ -198,12 +199,14 @@ class NewsPublisher {
             CollectionCompletedPayload payload = new CollectionCompletedPayload(
                     jobType,
                     scheduledFor,
-                    EventFactory.format(startedAt),
+                    EventFactory.format(collection.startedAt()),
                     EventFactory.format(finishedAt),
                     publishedCount,
                     eventIds,
                     completedSymbols(incomplete),
-                    researchJobId);
+                    researchJobId,
+                    collection.searchedQueryCount(),
+                    collection.reusedQueryCount());
             Envelope<CollectionCompletedPayload> event = EventFactory.create(
                     clock, COMPLETED_EVENT_TYPE, finishedAt, correlationId, payload);
             kafka.send(Topics.COLLECTION_COMPLETED, jobType, mapper.writeValueAsString(event));

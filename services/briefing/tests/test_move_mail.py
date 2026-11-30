@@ -19,7 +19,7 @@ import test_scenarios as sc
 from briefing import main
 from briefing.config import CoreSettings
 from briefing.job_log import STAGE_CHART_HISTORY, JobKind, JobStart, move_target
-from briefing.jobs import ReportInput
+from briefing.move_job import ReportInput
 from briefing.llm_output import sentence_count
 from briefing.move_chart import CHART_CONTENT_ID, chart_input, prev_close_of, render_move_chart
 from briefing.move_flow import FlowMove, earlier_moves, flow_input
@@ -27,16 +27,9 @@ from briefing.move_mail import CHART_MISSING_ITEM, CHART_OVERSIZED_ITEM, render_
 from briefing.queries import QueryKind, QueryResult
 from briefing.final_check import MailSentence
 from briefing.move_final_check import MoveFinalCheck
-from briefing.report import (
-    MAX_CAUSES,
-    Report,
-    LlmWriter,
-    InvalidOutput,
-    ReportStage,
-    RuleBasedWriter,
-    build_llm_input,
-    parse_output,
-)
+from briefing.report import MAX_CAUSES, Report, LlmWriter, InvalidOutput, RuleBasedWriter, parse_output
+from briefing.report_stage import ReportStage
+from briefing.move_evidence import build_llm_input
 from briefing.sentence_research import MoveDraft
 from briefing.sources import Article, PricePoint
 from contracts import sample, validate
@@ -87,6 +80,8 @@ def earlier_start(log, at, today, detection_type, job_id=None):
     event = sample("market.move.sample.json")
     event["payload"].update(symbol=sc.SYMBOL, asOf=at.isoformat(), changePercent=today, todayChangePercent=today,
                             detectionType=detection_type)
+    # 레벨 칸이 없는 옛 이벤트다. 레벨은 감지 유형으로 읽는다.
+    event["payload"].pop("level", None)
     job_id = job_id or str(uuid.uuid4())
     event["eventId"] = job_id
     log.start(JobStart(job_id, JobKind.MOVE, json.dumps(event), move_target(sc.SYMBOL, at.isoformat()),

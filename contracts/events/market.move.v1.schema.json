@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://stock-reading.local/contracts/market.move.v1",
   "title": "market.move v1",
-  "description": "종목의 직전 스냅샷 대비 변동이 설정한 임계값에 도달하면 발행한다. 보유 종목·수량 같은 개인정보를 절대 담지 않는다.",
+  "description": "종목의 가격이 10분 전 가격 대비 설정한 임계값(중 2%, 상 4%)에 도달하면 발행한다. 보유 종목·수량 같은 개인정보를 절대 담지 않는다.",
   "type": "object",
   "required": ["eventId", "eventType", "schemaVersion", "occurredAt", "producedAt", "correlationId", "payload"],
   "properties": {
@@ -21,10 +21,11 @@
         "price": { "type": "integer", "minimum": 0 },
         "changePercent": { "type": "number", "description": "(price - previousPrice) / previousPrice * 100, 소수점 2자리." },
         "thresholdPercent": { "type": "number", "minimum": 0 },
-        "asOf": { "type": "string", "format": "date-time", "description": "변동 시각. detectionType이 window(유형 1)면 움직임 시작 시각, prevClose(유형 2)와 prevCloseHigh(레벨 상)면 임계값을 처음 넘은 시각. detectionType이 없는 이전 형식에서는 감지한 스냅샷의 asOf." },
-        "detectionType": { "type": "string", "enum": ["window", "prevClose", "prevCloseHigh"], "description": "선택. 감지 유형. window = 유형 1(최근 구간 대비 변동), prevClose = 유형 2(전일 종가 필드 대비 변동), prevCloseHigh = 레벨 상(상 기준가 대비 변동, 기준가는 그날 처음엔 전일 종가이고 상을 발행하면 그 발행 가격이며 previousPrice가 그때의 기준가). 없으면 이전 형식." },
-        "moveStartedAt": { "type": "string", "format": "date-time", "description": "선택. 움직임이 시작된 시각. window는 비교 구간에서 움직임이 시작된 시각, prevClose는 임계값을 처음 넘은 시각." },
-        "todayChangePercent": { "type": "number", "description": "선택. 오늘 등락률(%). 변동을 감지한 스냅샷 원문의 전일 종가(설정한 칸의 다수결)와 그 스냅샷 가격으로 코드가 계산한다((price - 전일 종가) / 전일 종가 * 100, 소수점 2자리). 응답의 등락률 칸을 옮기지 않는다. 전일 종가를 정하지 못하면 칸을 뺀다. prevClose는 changePercent와 같고, prevCloseHigh는 changePercent(기준가 대비)와 달리 전일 종가 대비다. 브리핑이 짧은 시간 변동(window)을 시장의 하루 등락과 같은 기간으로 비교하는 데 쓴다." }
+        "asOf": { "type": "string", "format": "date-time", "description": "변동 시각. 새 이벤트는 10분 전 가격 대비 움직임이 시작된 시각. 옛 이벤트는 detectionType이 window면 움직임 시작 시각, prevClose와 prevCloseHigh면 임계값을 처음 넘은 시각이고, detectionType이 없는 이전 형식에서는 감지한 스냅샷의 asOf." },
+        "detectionType": { "type": "string", "enum": ["window", "prevClose", "prevCloseHigh"], "description": "선택. 감지 유형. 새 이벤트는 모두 window(10분 전 가격 대비 변동)이고 중·상은 level로 가른다. prevClose(전일 종가 대비)와 prevCloseHigh(전일 종가·상 기준가 대비 상)는 더 이상 쓰지 않으며 옛 이벤트를 읽기 위해서만 남겼다. 없으면 이전 형식." },
+        "level": { "type": "string", "enum": ["mid", "high"], "description": "선택. 급변동 레벨. mid = 중(변동의 절댓값이 2% 이상 4% 미만, 메일 없이 기록·표기만), high = 상(4% 이상, 급변동 메일). 상이 같은 종목의 2시간 간격에 막힌 4% 이상 변동은 mid로 나갈 수 있다. 없으면 옛 이벤트이며 detectionType이 prevCloseHigh면 상, 그 밖은 중으로 읽는다." },
+        "moveStartedAt": { "type": "string", "format": "date-time", "description": "선택. 움직임이 시작된 시각. 10분 전 가격 대비 움직임이 시작된 시각(옛 prevClose 이벤트는 임계값을 처음 넘은 시각)." },
+        "todayChangePercent": { "type": "number", "description": "선택. 오늘 등락률(%). 변동을 감지한 스냅샷 원문의 전일 종가(설정한 칸의 다수결)와 그 스냅샷 가격으로 코드가 계산한다((price - 전일 종가) / 전일 종가 * 100, 소수점 2자리). 응답의 등락률 칸을 옮기지 않는다. 전일 종가를 정하지 못하면 칸을 뺀다. 감지에는 쓰지 않는 표시용 값이다. 브리핑이 10분 새 변동(changePercent)을 시장의 하루 등락과 같은 기간으로 비교하는 데 쓴다." }
       }
     }
   }

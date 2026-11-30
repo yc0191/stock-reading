@@ -9,35 +9,37 @@ import pytest
 from fake_anthropic import as_reply
 from briefing.daily_html import ChartSlot, render_html
 from briefing.daily_inputs import EtfArticles, MemberIssue, NotableCandidate, KIND_OPPOSITE, moves_with_market
-from briefing.daily_jobs import DailyDraft, DailySentences, _Draft
+from briefing.daily_sentences import DailyDraft, DailySentences
+from briefing.daily_jobs import _Draft
 from briefing.config import DEFAULT_DAILY_SETTINGS
 from briefing.daily_post_close import post_close_view
-from briefing.daily_report import (
+from briefing.daily_sections import (
     DAILY_DISCLAIMER,
     DAILY_INSUFFICIENT,
-    OUTPUT_SCHEMA_MORNING,
-    OUTPUT_SCHEMA_POST_CLOSE,
-    POINT_ETF,
-    POINT_NOTABLE,
-    SYSTEM_PROMPT,
-    SYSTEM_PROMPT_POST_CLOSE,
     DailyInput,
-    DailyLlmWriter,
-    DailyOutput,
     EtfDay,
     ITEM_EXCHANGE,
     ITEM_MEMBER_ISSUES,
     ITEM_US_INDEX,
+    build_sections,
+    member_line,
+)
+from briefing.daily_prompts import (
+    OUTPUT_SCHEMA_MORNING,
+    OUTPUT_SCHEMA_POST_CLOSE,
+    SYSTEM_PROMPT,
+    SYSTEM_PROMPT_POST_CLOSE,
+)
+from briefing.daily_output import (
+    POINT_ETF,
+    POINT_NOTABLE,
+    DailyOutput,
     InvalidDailyOutput,
     Point,
-    build_llm_input,
-    build_sections,
-    conclusion,
-    daily_text,
-    member_line,
     parse_post_close_output,
     repeats_member_line,
 )
+from briefing.daily_report import DailyLlmWriter, build_llm_input, conclusion, daily_text
 from briefing.sources import Article, Background, EtfInfo, EtfMember, Filing, IndexRate
 
 KST = timezone(timedelta(hours=9))
@@ -635,9 +637,9 @@ def test_without_notables_the_section_is_left_out_of_the_text_and_the_html():
 def test_the_conclusion_ends_with_the_count_of_etfs_without_a_reason_and_leaves_it_out_at_zero():
     i = day_input([etf_row("TEST01", "1.00"), etf_row("TEST02", "2.00")],
                   articles=(EtfArticles("TEST01", (), True), EtfArticles("TEST02", (ARTICLE,), True)))
-    assert conclusion(i).endswith(" · 이유를 찾지 못한 ETF 1개")
+    assert conclusion(i).endswith(" · 관련 기사·공시·종목 이슈 없는 ETF 1개")
     none = day_input([etf_row("TEST01", "1.00")], articles=(EtfArticles("TEST01", (ARTICLE,), True),))
-    assert "이유를 찾지 못한" not in conclusion(none)
+    assert "없는 ETF" not in conclusion(none)
     # 기사 응답을 못 받은 ETF와 기사를 요청하지 않은 판은 세지 않는다.
     unknown = day_input([etf_row("TEST01", "1.00")], articles=(EtfArticles("TEST01", (), False),))
     assert "이유를 찾지 못한" not in conclusion(unknown)

@@ -7,7 +7,8 @@ from briefing.daily_inputs import PRE_OPEN_NOTICE, is_before_open
 from briefing.daily_jobs import DailyCore
 from briefing.daily_prompts import NO_REASON_STATEMENT, SYSTEM_PROMPT_POST_CLOSE
 from briefing.llm import LlmCallError
-from briefing.daily_report import DailyInput, DailyLlmWriter, EtfDay
+from briefing.daily_sections import DailyInput, EtfDay
+from briefing.daily_report import DailyLlmWriter
 from fake_news import answer_news
 from test_daily_jobs import (
     POST_CLOSE_JOB,
@@ -157,7 +158,8 @@ def test_the_no_reason_count_is_left_out_when_claude_found_a_reason_for_every_et
 
 
 def test_the_count_ignores_a_missing_final_period_and_other_sentences_that_only_mention_it():
-    from briefing.daily_report import DailyOutput, Point, POINT_ETF, claude_no_reason_count
+    from briefing.daily_output import DailyOutput, Point, POINT_ETF
+    from briefing.daily_report import claude_no_reason_count
     output = DailyOutput((
         Point("받은 자료에서 이유를 찾지 못했습니다", (), "부족", POINT_ETF, "TEST01"),
         Point("받은 자료에서 이유를 찾지 못했습니다. 다만 환율이 영향을 줬을 수 있습니다.", ("B1",), None, POINT_ETF, "TEST02"),
@@ -165,15 +167,18 @@ def test_the_count_ignores_a_missing_final_period_and_other_sentences_that_only_
     assert claude_no_reason_count(output) == 1
 
 
-def test_a_rule_based_edition_keeps_counting_by_the_data():
+def test_a_rule_based_edition_counts_by_the_data_and_names_what_it_counted():
+    # 규칙 기반 본문은 ETF마다 이유를 쓰지 않으므로 '이유를 찾지 못한'이라 하면 나머지는 이유가 있는 것처럼 읽힌다.
     llm = FakeLlm(*[LlmCallError("down")] * 3)
     payload = run_post_close(regular_rows(), llm, REGULAR_AT, POST_CLOSE_BACKGROUND)
     assert payload["generatedBy"] == "rule-based"
-    assert "이유를 찾지 못한 ETF 3개" in payload["text"]
+    assert "관련 기사·공시·종목 이슈 없는 ETF 3개" in payload["text"]
+    assert "이유를 찾지 못한 ETF" not in payload["text"]
 
 
 # ---- 관계없는 기사 거르기 ----
 
+from briefing.config import DailySettings  # noqa: E402
 from briefing.daily_relevance import MIN_TERM_LENGTH, etf_terms, split_related  # noqa: E402
 from briefing.sources import Article, EtfInfo, EtfMember  # noqa: E402
 
@@ -242,6 +247,22 @@ def test_a_name_that_is_only_digits_after_the_brand_is_not_compared_on_its_own()
     assert kept == (named,) and dropped == (stray,)
 
 
+def test_a_common_word_left_after_the_brand_is_not_compared_on_its_own():
+    # 접두어를 떼면 '배당'뿐이라 상관없는 배당 기사에도 걸리므로, 전체 이름과 추종 대상으로만 비교한다.
+    info = EtfInfo((), False, "ACMEX 배당", "TEST 배당 INDEX")
+    assert etf_terms(info) == ("acmex배당", "test배당index")
+    stray, named = news("FAKE 회사 배당 확대"), news("ACMEX 배당 거래 동향")
+    kept, dropped = split_related(info, (stray, named))
+    assert kept == (named,) and dropped == (stray,)
+
+
+def test_the_common_words_come_from_the_settings_and_ignore_case_and_spacing():
+    info = EtfInfo((), False, "ACMEX Alpha Fund", "ALPHA FUND")
+    assert etf_terms(info, DailySettings(relevance_common_terms=("Alpha  Fund",))) == ("acmexalphafund",)
+    assert "ai" in etf_terms(EtfInfo((), False, "ACMEX AI"), DailySettings(relevance_common_terms=()))
+    assert etf_terms(EtfInfo((), False, "ACMEX AI")) == ("acmexai",)
+
+
 def info_row(symbol):
     """이름·추종 대상·구성 종목 정보가 든 일봉 한 줄."""
     return {**etf(symbol, fetched="2026-10-20T16:30:02+09:00", rate="1.20", tickers=()),
@@ -305,7 +326,7 @@ def test_an_etf_without_info_keeps_its_articles():
 
 import json  # noqa: E402
 
-from briefing.daily_report import InvalidDailyOutput, parse_post_close_output  # noqa: E402
+from briefing.daily_output import InvalidDailyOutput, parse_post_close_output  # noqa: E402
 
 FX_SENTENCE = "원/달러 환율이 내려 미국 자산에 투자하는 ETF의 원화 가격에 영향을 줬을 수 있습니다."
 RATE_SENTENCE = "받은 자료에 금리 관련 기사가 없습니다."
@@ -456,7 +477,9 @@ def test_a_single_zero_percent_etf_with_a_bar_in_the_five_pm_edition_is_a_regula
 # ---- 다시 쓴 뒤의 근거 번호 ----
 
 def test_the_issue_refs_stay_in_the_published_evidence_after_a_sentence_is_rewritten():
-    from test_weak_research import DailyFlow, DailyLlm, SHORTFALL, QUERIES, daily_output, in_range, point, queries
+    from test_weak_research_daily import DailyFlow, DailyLlm, daily_output, in_range, point
+    from test_weak_research_move import SHORTFALL
+    from test_research import QUERIES, queries
 
     flow = DailyFlow("post-close", [], [])
     original = DailyLlm._post_close
@@ -550,3 +573,16 @@ def test_dow_term_does_not_match_korean_company_name():
     terms = DailySettings().relevance_us_market_terms
     assert "다우" not in terms and {"다우존스", "다우지수"} <= set(terms)
     assert not any(t in "다우기술 실적 발표" for t in terms)
+
+
+@pytest.mark.parametrize("rule", [
+    # 빈 자료를 근거 번호 붙은 문장에 섞으면 번호가 빈 자료의 근거처럼 읽힌다.
+    "자료가 비어 있다는 말은 근거 번호를 붙인 문장에 섞지 않습니다",
+    # 환율·금리 참고 괄호는 하나로, 금리 칸을 가리켰으면 금리 칸에 그 기사를 쓴다.
+    '"(환율·금리 이슈 참고)" 하나로 붙입니다',
+    "rateIssue는 그 기사를 근거로 쓰고 기사가 없다고 쓰지 않습니다",
+])
+def test_both_edition_prompts_carry_the_mail_polish_rules(rule):
+    from briefing.daily_prompts import SYSTEM_PROMPT
+
+    assert rule in SYSTEM_PROMPT and rule in SYSTEM_PROMPT_POST_CLOSE

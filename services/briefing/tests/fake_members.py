@@ -20,3 +20,4 @@ class FakeMembers:
     def daily_members(self, edition):
         self.asked.append(edition)
         return None if self.portfolios is None else tuple(self.portfolios)
+

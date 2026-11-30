@@ -15,22 +15,17 @@ from briefing.daily_prompts import REWRITE_ADDENDUM, REWRITE_ADDENDUM_POST_CLOSE
 from briefing.daily_prompts import SYSTEM_PROMPT as MORNING_PROMPT
 from briefing.daily_prompts import SYSTEM_PROMPT_POST_CLOSE
 from briefing.job_log import EntryType
-from briefing.report import REWRITE_ADDENDUM as MOVE_REWRITE_ADDENDUM
-from briefing.report import SYSTEM_PROMPT as MOVE_PROMPT
-from briefing.report import InvalidOutput, build_llm_input, evidence_catalog, parse_output
+from briefing.move_prompts import REWRITE_ADDENDUM as MOVE_REWRITE_ADDENDUM
+from briefing.move_prompts import SYSTEM_PROMPT as MOVE_PROMPT
+from briefing.report import InvalidOutput, parse_output
+from briefing.move_evidence import build_llm_input, evidence_catalog
 from briefing.research import QUERY_SYSTEM_PROMPT
 from briefing.sources import Article
 from contracts import validate
 from test_report import report_input
 from test_research import QUERIES, Flow, T, queries
-from test_weak_research import (
-    SHORTFALL,
-    DailyFlow,
-    daily_output,
-    move_output,
-    one_cause,
-    rid,
-)
+from test_weak_research_move import SHORTFALL, move_output, one_cause, rid
+from test_weak_research_daily import DailyFlow, daily_output
 
 # 같은 사건(테스트상사 실적)을 다룬 기사 둘과 다른 사건 기사 하나, 재검색으로 찾은 같은 사건 기사와 다른 사건 기사
 SAME_1 = "테스트상사 3분기 영업익 역대 최대"
@@ -165,10 +160,13 @@ def test_daily_groups_same_event_articles_in_the_first_write_and_the_rewrite_and
     system, user = flow.report_llm.calls[1][:2]
     addendum = REWRITE_ADDENDUM if edition == "morning" else REWRITE_ADDENDUM_POST_CLOSE
     assert system.endswith(addendum)
-    rewrite = item_entries(user, "ETF별 기사")
-    assert sorted(refs_of(rewrite), key=str) == [["e1", "e2", "r1"], "e3"]
-    assert group_in(rewrite)["r1"]["research"] is True
-    assert refs_of(item_entries(user, "재검색 기사")) == ["r2"]
+    # 처음 작성의 근거 칸은 그대로 두고(앞 호출의 캐시를 읽는다), 재검색 기사는 찾은 순서대로 뒤에 붙으며
+    # 같은 사건인 앞 기사를 sameEventAs로 가리킨다.
+    assert item_entries(user, "ETF별 기사") == first
+    assert all(i["name"] != "재검색 기사" for i in json.loads(user)["items"])
+    research = json.loads(user)["researchArticles"]
+    assert [(r["ref"], sorted(r.get("sameEventAs", []))) for r in research] == [("r1", ["e1", "e2"]), ("r2", [])]
+    assert user.startswith(flow.report_llm.calls[0][1][:-1])
 
     (event,) = flow.published()
     text = event.value["payload"]["text"]
@@ -185,7 +183,9 @@ def test_daily_groups_same_event_articles_in_the_first_write_and_the_rewrite_and
 
 @pytest.mark.parametrize("prompt", [MOVE_PROMPT, MORNING_PROMPT, SYSTEM_PROMPT_POST_CLOSE])
 def test_report_prompts_explain_groups_synthesis_and_conflicting_articles(prompt):
-    assert SAME_EVENT_KEY in prompt and "research가 true" in prompt
+    # 급변동은 재검색 기사를 묶음 안에 research 표시로 넣고, 데일리 판은 뒤에 붙인 재검색 기사가 앞 기사를 가리킨다.
+    research = "research가 true" if prompt == MOVE_PROMPT else "sameEventAs"
+    assert SAME_EVENT_KEY in prompt and research in prompt
     assert "여러 기사에 나뉘어 나온 사실" in prompt
     assert "단정하지 않고 양쪽을 모두 씁니다" in prompt and "2천억~3천억 원으로 엇갈립니다" in prompt
     assert "문장 안에 근거 번호나 ref·articleId 값을 직접 쓰지 않습니다" in prompt
@@ -194,6 +194,13 @@ def test_report_prompts_explain_groups_synthesis_and_conflicting_articles(prompt
 @pytest.mark.parametrize("addendum", [MOVE_REWRITE_ADDENDUM, REWRITE_ADDENDUM, REWRITE_ADDENDUM_POST_CLOSE])
 def test_rewrite_addenda_tell_the_llm_to_read_the_whole_group(addendum):
     assert "같은 사건 묶음(sameEventArticles)" in addendum and "단정하지 않습니다" in addendum
+    if addendum is not MOVE_REWRITE_ADDENDUM:
+        assert "sameEventAs" in addendum and "otherSentenceRefs" in addendum
+
+
+def test_daily_prompts_cite_one_article_for_one_sentence_only():
+    for prompt in (MORNING_PROMPT, SYSTEM_PROMPT_POST_CLOSE):
+        assert "한 기사(ref)는 한 문장의 이유로만 인용합니다" in prompt
 
 
 def test_query_prompt_asks_for_concrete_events_or_other_articles_on_a_found_event():
@@ -212,8 +219,8 @@ def _no_grouping(*args, **kwargs):
 
 def test_the_search_query_input_does_not_group_articles_and_keeps_the_same_fields(grouped_move_input, monkeypatch):
     import briefing.daily_report as daily_report
-    import briefing.report as report
-    from briefing.daily_jobs import DailySentences
+    import briefing.move_evidence as move_evidence
+    from briefing.daily_sentences import DailySentences
     from briefing.sentence_research import MoveDraft, MoveSentences
     from test_daily_writing import weak_draft
 
@@ -224,7 +231,7 @@ def test_the_search_query_input_does_not_group_articles_and_keeps_the_same_field
     day_draft = weak_draft("0.50")
     grouped_day = daily_report.build_llm_input(day_draft.input, day_draft.sections)
 
-    monkeypatch.setattr(report, "article_groups", _no_grouping)
+    monkeypatch.setattr(move_evidence, "article_groups", _no_grouping)
     monkeypatch.setattr(daily_report, "article_groups", _no_grouping)
     context = move.query_context(move_draft, None)
     day_context = daily.query_context(day_draft, None)
@@ -241,7 +248,8 @@ def test_the_daily_writer_groups_with_the_core_settings_the_service_passes(monke
     import briefing.main as main
     from briefing.config import DEFAULT_SETTINGS
     from briefing.daily_inputs import EtfArticles
-    from briefing.daily_report import build_daily_writer, build_sections
+    from briefing.daily_report import build_daily_writer
+    from briefing.daily_sections import build_sections
     from test_daily_writing import AT, Sequence, day_input, etf_row, llm_output
 
     def article(article_id, title, hours):

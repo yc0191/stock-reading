@@ -84,8 +84,8 @@ class DailyQueryTest {
                 memberChanges, new ContextProperties(Duration.ofDays(4), 32_768, maxTickers, List.of("C", "S"), Duration.ofDays(7), 30),
                 new DailyProperties(maxEtfs, null, null, 420, 130, null, null), operationsReader, mapper, openFlowPort,
                 intradayQuotes, intradaySeriesPort,
-                new MarketProperties(5, BigDecimal.ONE, List.of("f.a", "f.b", "f.c"), BigDecimal.ONE, List.of("f.open"),
-                        1, BigDecimal.ONE, List.of(), 0, new BigDecimal("2.00"), BigDecimal.TEN));
+                new MarketProperties(10, java.time.LocalTime.of(9, 10), BigDecimal.ONE, BigDecimal.TEN, List.of("f.a", "f.b", "f.c"),
+                        List.of("f.open"), 1, BigDecimal.ONE, List.of(), 0, new BigDecimal("2.00"), 120));
     }
 
     private DailyQuery listener() {

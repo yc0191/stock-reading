@@ -10,19 +10,17 @@ from dataclasses import dataclass, replace
 from typing import Protocol
 
 from briefing.daily_inputs import EtfArticles
-from briefing.daily_report import (
+from briefing.daily_sections import (
     KIND_DAY,
     KIND_OPEN_FLOW,
     KIND_MEMBER,
     KIND_US_CLOSE,
-    POINT_NOTABLE,
     DailyInput,
-    DailyOutput,
     Entry,
-    Point,
     Section,
     build_sections,
 )
+from briefing.daily_output import POINT_NOTABLE, DailyOutput, Point
 from briefing.daily_review import ReviewInput
 from briefing.llm_output import ticker_pattern
 from briefing.sources import US_MARKET, EtfMember
@@ -59,9 +57,15 @@ def member_input(full: DailyInput, member: MemberPortfolio) -> DailyInput:
         review = ReviewInput(tuple(c for c in review.calls if c.symbol in mine), review.note,
                              None if review.moves is None else tuple(m for m in review.moves if m.symbol in moved),
                              member.stocks)
+    prev_moves = full.prev_moves
+    if prev_moves is not None and prev_moves.moves is not None:
+        moved = mine | frozenset(symbol for symbol, _ in member.stocks)
+        prev_moves = replace(prev_moves, moves=tuple(m for m in prev_moves.moves if m.symbol in moved),
+                             stock_names=member.stocks)
     return replace(
         full,
         etfs=etfs,
+        prev_moves=prev_moves,
         close_rates=None if full.close_rates is None else tuple(r for r in full.close_rates if r.ticker in tickers),
         filings=None if full.filings is None else tuple(f for f in full.filings if tickers.intersection(f.tickers)),
         etf_articles=None if full.etf_articles is None else tuple(g for g in full.etf_articles if g.symbol in mine),
@@ -69,6 +73,22 @@ def member_input(full: DailyInput, member: MemberPortfolio) -> DailyInput:
         notables=tuple(n for n in full.notables if all(s in mine for s in n.symbols)),
         review=review,
     )
+
+
+def whole_input(full: DailyInput, members: tuple[MemberPortfolio, ...] | None) -> DailyInput:
+    """작업 기록에 남길 판 전체 글의 자료. 그날 급변동 줄에 모든 멤버의 국내 주식 이름을 붙인다.
+    같은 주식을 여러 멤버가 담으면 이름을 아는 멤버의 것을 쓴다."""
+    if (full.review is None and full.prev_moves is None) or not members:
+        return full
+    names: dict[str, str | None] = {}
+    for m in members:
+        for symbol, name in m.stocks:
+            if names.get(symbol) is None:
+                names[symbol] = name
+    stock_names = tuple(names.items())
+    return replace(full,
+                   review=None if full.review is None else replace(full.review, stock_names=stock_names),
+                   prev_moves=None if full.prev_moves is None else replace(full.prev_moves, stock_names=stock_names))
 
 
 def _entry_key(entry: Entry) -> tuple | None:
