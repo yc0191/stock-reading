@@ -4,7 +4,8 @@ locals {
 }
 
 # ---------------------------------------------------------------------------
-# GitHub Actions: OIDC 역할. 접근 키 없이 main 브랜치 워크플로만 맡는다.
+# GitHub Actions: github_auth 로 oidc(역할, 접근 키 없이 main 브랜치 워크플로만) 또는
+# access_key(CI 전용 사용자, 키는 Terraform이 만들지 않고 콘솔에서 발급) 중 하나를 쓴다.
 # ---------------------------------------------------------------------------
 
 resource "aws_iam_openid_connect_provider" "github" {

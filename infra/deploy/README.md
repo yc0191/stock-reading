@@ -43,6 +43,10 @@ Lightsail 서버 2대에서 전체를 돌리는 데 쓰는 이미지·Compose·�
 - 서비스를 다시 띄우면 수집기의 뉴스 검색 하루 호출 횟수(메모리에만 있음)가 0으로 돌아갑니다.
 - 비밀 설정은 `DEPLOY_CONFIG_PARAM_PATH` 아래 Parameter Store 값에서 받아(이름 하나가 환경변수 하나, 예: `<경로>/MARKET_DB_PASSWORD`) 서버 안 `DEPLOY_STATE_DIR/runtime.env`(권한 600)에만 둡니다. 값은 작은따옴표로 감싸 써서 `$`, `#`, 공백이 들어 있어도 Compose가 그대로 읽습니다. 값에 작은따옴표가 있으면 감쌀 수 없어 배포를 실패로 멈춥니다.
 - 받아 온 설정이 비었거나(경로 오류 등) 필수 값(`apply-deploy.sh`의 `required_secrets`)이 비면 서비스를 다시 띄우지 않고 실패로 끝납니다. `services.yml`도 같은 비밀번호가 비면 Compose 단계에서 실패하게 해 두었습니다(`${VAR:?}`).
+- **운영 명령 주의:**
+  - Compose를 손으로 띄울 때는 env 파일 두 개(`/etc/stock-reading/deploy.env`와 `DEPLOY_STATE_DIR/runtime.env`)를 모두 `--env-file`로 넘깁니다. 하나만 넘기면 비밀번호 등이 비어 `${VAR:?}`에서 실패하거나 빈 값으로 뜹니다.
+  - 서비스 서버에는 `psql`이 없습니다. DB를 조회해야 하면 migrate 이미지(`flyway-migrate`가 쓰는 이미지)로 `psql`을 돌립니다.
+  - heredoc 안에서 `docker`·`docker compose`를 부를 때는 `</dev/null`을 붙입니다. 붙이지 않으면 명령이 heredoc의 나머지 줄을 표준 입력으로 먹어 뒤 명령이 실행되지 않습니다.
 - 시험용 환경변수: `DEPLOY_NOW`(지금 시각, ISO 8601), `DEPLOY_STATE_DIR`, `DEPLOY_STANDBY_PARAM`, `DEPLOY_URGENT_PARAM`, `DEPLOY_ENV_FILE`. 운영 복구에는 `DEPLOY_NOW`가 아니라 `recover`를 씁니다.
 
 ### 저장소 사본
