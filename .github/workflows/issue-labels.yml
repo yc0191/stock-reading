@@ -1,5 +1,5 @@
-# 이슈마다 종류 라벨 1개와 영역(area:) 라벨 1개 이상을 달게 한다(.claude/guides/issue.md).
-# 양식의 "관련 서비스"에서 고른 항목을 area: 라벨로 달고, 그래도 빠진 라벨이 있으면 needs-labels 라벨과 안내 댓글을 단다.
+# 이슈마다 종류 라벨 1개를 달게 한다(.claude/guides/issue.md). 적용 서비스는 라벨이 아니라 본문 "관련 서비스" 칸에 둔다.
+# 양식에서 "문서"를 고르면 documentation 라벨을 달고, 그래도 종류 라벨이 없으면 needs-labels 라벨과 안내 댓글을 단다.
 # 이 작업이 단 라벨은 GITHUB_TOKEN으로 단 것이라 이 워크플로를 다시 부르지 않는다.
 name: issue-labels
 
@@ -23,7 +23,6 @@ jobs:
       - uses: actions/github-script@v7.0.1
         with:
           script: |
-            const AREAS = ['collector', 'market', 'news', 'notifier', 'briefing', 'infra', 'contracts'];
             const TYPES = ['bug', 'enhancement', 'documentation', 'refactor', 'chore'];
             const MARKER = '<!-- issue-labels -->';
             const issue = context.payload.issue;
@@ -34,7 +33,6 @@ jobs:
             for (const line of (issue.body || '').split('\n')) {
               const m = line.match(/^- \[[xX]\] (\S+)/);
               if (!m) continue;
-              if (AREAS.includes(m[1])) wanted.add(`area: ${m[1]}`);
               if (m[1] === '문서') wanted.add('documentation');
             }
             const current = await github.rest.issues.get(target);
@@ -47,18 +45,15 @@ jobs:
             }
 
             const hasType = labels.some(name => TYPES.includes(name));
-            // 문서만 바꾸는 이슈는 서비스 영역이 없을 수 있다.
-            const hasArea = labels.some(name => name.startsWith('area: ')) || labels.includes('documentation');
             const flagged = labels.includes('needs-labels');
-            if (hasType && hasArea) {
+            if (hasType) {
               if (flagged) await github.rest.issues.removeLabel({ ...target, name: 'needs-labels' });
               return;
             }
             if (!flagged) await github.rest.issues.addLabels({ ...target, labels: ['needs-labels'] });
             const comments = await github.paginate(github.rest.issues.listComments, target);
             if (comments.some(c => (c.body || '').includes(MARKER))) return;
-            const missing = [!hasType && `종류 라벨(${TYPES.join(', ')}) 1개`, !hasArea && '영역 라벨(area:) 1개 이상'].filter(Boolean);
             await github.rest.issues.createComment({
               ...target,
-              body: `${MARKER}\n라벨이 빠졌습니다: ${missing.join(', ')}. 라벨을 달면 needs-labels 라벨이 자동으로 빠집니다.`,
+              body: `${MARKER}\n종류 라벨(${TYPES.join(', ')}) 1개가 빠졌습니다. 라벨을 달면 needs-labels 라벨이 자동으로 빠집니다.`,
             });

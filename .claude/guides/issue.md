@@ -24,10 +24,19 @@
 
 ## 라벨
 
-- 이슈마다 종류 라벨 1개(`bug`, `enhancement`, `documentation`, `refactor`, `chore`)와 영역 라벨 1개 이상(`area: collector`, `market`, `news`, `notifier`, `briefing`, `infra`, `contracts`)을 답니다. 문서만 바꾸는 이슈는 `documentation`이면 영역 라벨이 없어도 됩니다.
-- 종류 라벨은 양식이 달고, 영역 라벨은 양식의 "관련 서비스"에서 고른 대로 `issue-labels` 워크플로가 답니다. 빠지면 그 워크플로가 `needs-labels` 라벨과 안내 댓글을 답니다.
-- 결정을 기다리는 이슈에는 `needs-decision`을 답니다.
-- 판정 기준을 정하고 운영 결과를 기다리는 이슈에는 `verifying`을 답니다. 측정일을 채우면 조치 판정 워크플로가 통과·실패를 최종 댓글로 남기고 `verifying`을 떼며, 닫기는 작업자가 합니다(절차는 `docs/incidents/README.md`).
+- 이슈마다 종류 라벨 1개(`bug`, `enhancement`, `documentation`, `refactor`, `chore`)를 답니다. 양식이 달고, 빠지면 `issue-labels` 워크플로가 `needs-labels` 라벨과 안내 댓글을 답니다.
+- 적용 서비스는 라벨로 달지 않고 본문의 "관련 서비스" 칸에 적습니다.
+- 상태 라벨은 "지금 무엇을 기다리나"를 나타내며 이슈마다 많아야 하나입니다. 작업 전·작업 중처럼 기다리는 것이 없으면 달지 않습니다. "코드가 어디까지 갔나"는 보드 상태 칸이 맡습니다.
+  - `needs-decision`: 작업자 결정을 기다림
+  - `waiting-date`: 정해진 날짜를 기다림. 날짜와 그날 할 일은 본문에 적습니다
+  - `verifying`: 판정 기준을 정하고 운영 결과를 기다림. 측정일을 채우면 조치 판정 워크플로가 통과·실패를 최종 댓글로 남기고 `verifying`을 뗍니다(절차는 `docs/incidents/README.md`)
+  - `ready-to-close`: 판정을 통과해 확인 뒤 닫으면 됨
+
+## 묶음: 상위·하위 이슈
+
+- 맥락이 같은 이슈 여럿은 상위 이슈 하나 아래 GitHub 하위 이슈(sub-issue)로 묶어 올립니다. 묶음은 한 단계만 씁니다.
+- 상위 이슈에는 목표와 하위 이슈 목록만 두고 직접 작업·판정하지 않습니다. 판정 기준 파일(`ops-checks/`)과 상태 라벨은 하위 이슈와 묶이지 않은 이슈에만 둡니다.
+- 하위 이슈가 모두 닫히면 `close-parent` 워크플로가 상위 이슈를 닫습니다. 하위 이슈와 묶이지 않은 이슈는 확인 뒤 사람이 닫습니다.
 
 ## 마일스톤: 주제
 
