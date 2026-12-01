@@ -129,9 +129,14 @@ jobs:
                 echo "::error::댓글 달기 실패(이슈 #$n)"; failed=1; issue_failed=1; break
               fi
             done
-            # 댓글이 모두 달린 이슈만 라벨을 뗀다. 실패하면 다음 실행이 표시를 보고 이어서 한다.
+            # 댓글이 모두 달린 이슈만 라벨을 바꾼다. 상태 라벨을 먼저 달고 verifying 을 나중에 뗀다.
+            # 달기가 실패해도 verifying 이 남아 다음 실행이 이어서 하게 하려는 것이다(떼고 나면 판정 대상에서 빠진다).
             [ "$issue_failed" = 1 ] && continue
             remove=$(jq -r --arg n "$n" '.issues[$n].remove_labels | join(",")' "$todo")
+            add=$(jq -r --arg n "$n" '.issues[$n].add_labels // [] | join(",")' "$todo")
+            if [ -n "$add" ] && ! gh issue edit "$n" --repo "$REPO" --add-label "$add" >/dev/null 2>&1; then
+              echo "::error::라벨 달기 실패(이슈 #$n)"; failed=1; continue
+            fi
             if [ -n "$remove" ] && ! gh issue edit "$n" --repo "$REPO" --remove-label "$remove" >/dev/null 2>&1; then
               echo "::error::라벨 떼기 실패(이슈 #$n)"; failed=1
             fi

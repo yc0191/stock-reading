@@ -1,0 +1,52 @@
+# 하위 이슈가 닫히면 그 상위 이슈의 하위 이슈가 모두 닫혔는지 보고, 모두 닫혔으면 상위 이슈를 닫는다.
+# 상위 이슈는 확인기로 재지 않으므로 하위 이슈가 모두 닫힌 것이 곧 상위 이슈의 끝이다(.claude/guides/issue.md "묶음").
+# GITHUB_TOKEN으로 닫은 이슈는 이 워크플로를 다시 부르지 않으므로 묶음은 한 단계만 쓴다.
+name: close-parent
+
+on:
+  issues:
+    types: [closed]
+
+permissions:
+  issues: write
+
+# 한 줄로 세우면 GitHub가 기다리는 실행을 하나만 남기고 나머지를 취소해 어떤 상위 이슈는 닫히지 않는다. 그래서 이슈마다 따로 돌린다.
+concurrency:
+  group: close-parent-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  close:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v7.0.1
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const closed = context.payload.issue.number;
+            const q = `query($owner: String!, $repo: String!, $n: Int!) { repository(owner: $owner, name: $repo) {
+              issue(number: $n) { parent { number state subIssues(first: 100) { totalCount nodes { number state stateReason } } } } } }`;
+            const parent = (await github.graphql(q, { owner, repo, n: closed })).repository.issue.parent;
+            if (!parent || parent.state !== 'OPEN') return;
+            const subs = parent.subIssues;
+            // 일부만 읽고 닫지 않도록, 다 읽지 못하면 실패로 알린다.
+            if (subs.totalCount > subs.nodes.length) {
+              core.setFailed(`하위 이슈를 다 읽지 못함(#${parent.number})`);
+              return;
+            }
+            const open = subs.nodes.filter(s => s.state === 'OPEN').map(s => `#${s.number}`);
+            if (open.length) {
+              core.info(`#${parent.number} 아직 열린 하위 이슈: ${open.join(', ')}`);
+              return;
+            }
+            // 같은 상위 이슈의 하위 이슈 둘이 거의 동시에 닫히면 두 실행이 함께 여기까지 올 수 있어, 닫기 직전에 다시 확인한다.
+            const latest = await github.rest.issues.get({ owner, repo, issue_number: parent.number });
+            if (latest.data.state !== 'open') return;
+            // 하위 이슈를 모두 접었으면(계획 안 함) 묶음도 완료가 아니라 접은 것으로 남긴다. 하나라도 끝냈으면 완료다.
+            const dropped = subs.nodes.every(s => s.stateReason === 'NOT_PLANNED');
+            await github.rest.issues.createComment({
+              owner, repo, issue_number: parent.number,
+              body: `하위 이슈가 모두 닫혀 이 상위 이슈를 자동으로 닫습니다(마지막으로 닫힌 하위 이슈: #${closed}${dropped ? ', 모두 계획 안 함' : ''}).`,
+            });
+            await github.rest.issues.update({ owner, repo, issue_number: parent.number, state: 'closed',
+              state_reason: dropped ? 'not_planned' : 'completed' });

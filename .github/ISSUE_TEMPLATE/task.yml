@@ -12,7 +12,7 @@ body:
     id: services
     attributes:
       label: 관련 서비스
-      description: 고른 항목마다 `area:` 라벨이 자동으로 달립니다. 하나 이상 고릅니다.
+      description: 이 이슈가 바꾸는 서비스입니다. 하나 이상 고릅니다.
       options:
         - label: collector (수집기)
         - label: market (시세처리기)
