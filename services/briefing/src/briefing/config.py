@@ -88,6 +88,11 @@ class StoreSettings:
     # 실패 기록 저장은 수신 루프 안에서 불리므로, 다시 시도해도 루프가 오래 멈추지 않게 간격을 짧게 둔다.
     record_attempts: int = 3
     record_retry_interval: timedelta = timedelta(milliseconds=500)
+    # 작업 로그(job_log)와 수집 완료 기록(collection_completed)을 두는 기간. 지난 줄은 하루 한 번 지운다(retention.py).
+    # job_run은 작고 같은 날 같은 판을 한 번만 만드는 확인에 쓰므로 지우지 않는다.
+    log_retention: timedelta = timedelta(days=30)
+    # 지우는 시각(한국 시간). 마감 후 판(16:30 시작)이 끝난 뒤로 둔다.
+    cleanup_at: time = time(20, 0)
 
 
 @dataclass(frozen=True)

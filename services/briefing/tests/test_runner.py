@@ -16,6 +16,7 @@ from fake_api import FakeApi
 from fake_job_log import FakeJobLog
 from briefing.report import GENERATED_BY_LLM, LlmWriter, Report, ReportError, RuleBasedWriter
 from briefing.research import QueryWriter
+from briefing.retention import DailyCleanup
 from briefing.sentence_research import WHOLE_REPORT, research_job_id
 from contracts import sample, validate
 
@@ -569,6 +570,10 @@ def test_build_runner_falls_back_to_rule_based_without_a_key_and_hides_the_db_pa
     assert isinstance(runner.writer, RuleBasedWriter)
     assert runner.query_writer is None
     assert "p w'x" not in repr(runner)
+
+
+def test_build_runner_turns_on_the_old_record_cleanup():
+    assert isinstance(main.build_runner({}).cleanup, DailyCleanup)
 
 
 def test_db_conninfo_uses_env_example_keys_and_defaults():
