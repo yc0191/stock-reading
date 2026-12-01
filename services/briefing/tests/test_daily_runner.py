@@ -9,6 +9,7 @@ from briefing.config import DailySettings
 from briefing.daily_report import DailyLlmWriter
 from briefing.ports import FailureReason
 from briefing.queries import QueryKind
+from briefing.retention import DailyCleanup
 from contracts import validate, validate_payload
 from fake_api import FakeApi
 from fake_members import FakeMembers
@@ -25,7 +26,7 @@ def setup():
     store = FakeStore()
     consumers = []
 
-    def make(daily_writer=None, daily_settings=DailySettings(), job_log=None):
+    def make(daily_writer=None, daily_settings=DailySettings(), job_log=None, cleanup=None):
         def consumer_factory(config):
             consumers.append(FakeConsumer(config))
             return consumers[-1]
@@ -41,11 +42,30 @@ def setup():
                                      consumer_factory=consumer_factory, producer_factory=producer_factory,
                                      declare_topics=lambda _: None, daily_writer=daily_writer,
                                      daily_settings=daily_settings, member_store=FakeMembers(),
-                                     api_factory=lambda: api)
+                                     api_factory=lambda: api, cleanup=cleanup)
         runner.open()
         return runner, consumers[-1], producers[-1]
 
     return make, clock, store
+
+
+class RecordingRetention:
+    def __init__(self):
+        self.cutoffs = []
+
+    def delete_before(self, cutoff):
+        self.cutoffs.append(cutoff)
+        return 0, 0
+
+
+def test_the_runner_runs_the_old_record_cleanup_on_its_tick(setup):
+    # 1초마다 도는 확인이 정리를 부르는지 본다. 이 줄이 빠지면 오래된 기록이 다시 쌓이기만 한다.
+    make, clock, _ = setup
+    retention = RecordingRetention()
+    clock.now = MORNING_AT.replace(hour=20)
+    runner, _, _ = make(cleanup=DailyCleanup(retention))
+    runner.run_once()
+    assert retention.cutoffs == [clock.now - timedelta(days=30)]
 
 
 def notice(*args, **kwargs):
