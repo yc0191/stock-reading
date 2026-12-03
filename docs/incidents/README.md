@@ -8,6 +8,7 @@
 | [002](002-briefing-prompt-cache.md) | 브리핑이 같은 지시문을 매번 정가로 보냄 | 해결됨 |
 | [003](003-quote-provider-blocks-overseas-ip.md) | 운영 서버에서 시세 제공자에 연결이 전부 안 됨 | 해결됨 |
 | [004](004-deploy-migration-stops-services.md) | 배포 중 마이그레이션 실패로 서비스가 모두 멈춤 | 해결됨 |
+| [005](005-post-close-intraday-query-timeout.md) | 마감 후 판의 시세 자료 조회가 시간 초과로 끝남 | 진행 중(시도 1) |
 
 ## 기록하는 것
 
