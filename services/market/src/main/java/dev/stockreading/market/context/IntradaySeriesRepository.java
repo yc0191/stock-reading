@@ -6,7 +6,10 @@ import java.util.List;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 
-/** price_snapshot을 읽기만 한다. 날짜 파티션 가지치기를 위해 항상 as_of 상·하한을 쓴다. */
+/**
+ * price_snapshot을 읽기만 한다. 날짜 파티션 가지치기를 위해 항상 as_of 상·하한을 쓴다.
+ * 읽는 칸(symbol, as_of, price, received_at)은 모두 색인(V14)에 있어 표를 읽지 않는다. 칸을 늘리면 색인에도 넣는다.
+ */
 @Repository
 class IntradaySeriesRepository implements IntradaySeriesPort {
 
