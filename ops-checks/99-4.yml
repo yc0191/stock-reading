@@ -1,0 +1,19 @@
+# #99 급변동을 중·상으로 나누고 상만 메일, 시도 4. 지표와 통과값은 이슈의 "시도 4 · 판정 기준" 댓글을 옮긴 것이다.
+# 시도 1·2(전일 종가 대비 기준)는 #108 조치(PR #116)로 지웠고, #121이 기준을 "지금 가격 vs 10분 전 가격" 하나로 바꿨다(중 2% 이상 4% 미만, 상 4% 이상).
+# 시도 3은 상 지표가 상 급변동이 없는 날마다 비어 그날 전체가 보류됐다. 상 메일은 #63(63-2.yml)이 재므로 시도 4는 중만 잰다.
+# 레벨은 작업 기록(job_run)의 input인 market.move 원문의 payload.level(mid, high)이다. 메일을 낸 작업은 result_event_id가 있다.
+# 확인기는 마감 후 판 시작 알림 때 돌므로 그날 장은 이미 끝나 있다. 그래서 오늘을 잰다.
+issue: 99
+attempt: 4
+fix_commit: "a8dd24d"
+days: 2
+metrics:
+  - key: mid_mailed_ratio
+    # 오늘 중 급변동 작업 중 메일(결과 이벤트)을 낸 작업의 비율. 통과는 0. 중 작업이 없으면 비워 판정 보류.
+    sql: >-
+      WITH day AS (SELECT (now() AT TIME ZONE 'Asia/Seoul')::date::timestamp AT TIME ZONE 'Asia/Seoul' AS start),
+      mids AS (SELECT result_event_id FROM briefing.job_run, day
+        WHERE job_kind = 'move' AND started_at >= day.start AND input -> 'payload' ->> 'level' = 'mid')
+      SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM mids) THEN NULL
+        ELSE (SELECT count(*) FROM mids WHERE result_event_id IS NOT NULL)::numeric / (SELECT count(*) FROM mids) END
+    pass: "== 0"
