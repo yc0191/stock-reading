@@ -70,6 +70,14 @@ class IntradaySeriesIntegrationTest {
     }
 
     @Test
+    void theSeriesQueryReadsOnlyTheCoveringIndex() {
+        // 장중 흐름 조회가 읽는 칸이 모두 색인에 있어야 표를 줄마다 읽지 않는다(#105). 색인이 빠지거나 바뀌면 실패한다.
+        String definition = jdbc.sql("SELECT indexdef FROM pg_indexes WHERE schemaname = 'market' "
+                + "AND indexname = 'idx_price_snapshot_symbol_as_of_cover'").query(String.class).single();
+        assertThat(definition).contains("(symbol, as_of DESC)").contains("INCLUDE (price, received_at)");
+    }
+
+    @Test
     void eachMinuteGivesItsLastQuoteReceivedByAsOfNewestFirst() {
         List<IntradaySeriesPort.Point> points = repository.minuteLasts("ISR001", SINCE, AS_OF, 10);
 

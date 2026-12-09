@@ -49,6 +49,7 @@ from briefing.queries import OnResult, QueryPort, QueryResult
 from briefing.report_stage import ReportStage
 from briefing.report import ReportWriter, build_report_writer
 from briefing.research import QueryWriter, build_query_writer
+from briefing.retention import DailyCleanup, PostgresRetention
 from briefing.sentence_research import ResearchReportStage, SentenceResearch
 from briefing.status import StatusPort, parse_collection
 from briefing.status_store import PostgresStatusStore
@@ -179,8 +180,10 @@ class BriefingRunner:
                  daily_settings: DailySettings = DEFAULT_DAILY_SETTINGS,
                  status_store: StatusStore | None = None,
                  member_store: MemberPort | None = None,
-                 api_factory: Callable[[], QueryRunner] | None = None) -> None:
+                 api_factory: Callable[[], QueryRunner] | None = None,
+                 cleanup: DailyCleanup | None = None) -> None:
         self.bootstrap = bootstrap
+        self.cleanup = cleanup
         self.writer = writer
         self.job_log = job_log
         self.settings = settings
@@ -416,6 +419,9 @@ class BriefingRunner:
             self.sentences.on_tick(now)
         # 판 시작 알림의 한도 시각은 루프가 최대 MAX_POLL_SECONDS마다 깨어나므로 그 간격으로 본다.
         self.daily.check_deadlines(now)
+        # 오래된 기록 정리. DB가 있는 실행에서만 만든다(build_runner).
+        if self.cleanup is not None:
+            self.cleanup.on_tick(now)
 
     def _abandon_pending_moves(self) -> None:
         # 읽은 위치는 이미 확정했으므로 모으는 중이던 변동은 다시 오지 않는다. 사라지지 않고 실패 기록으로 남긴다.
@@ -478,7 +484,8 @@ def build_runner(env: Mapping[str, str]) -> BriefingRunner:
                           daily_settings=daily_settings,
                           query_writer=build_query_writer(env, llm),
                           status_store=PostgresStatusStore(connect), member_store=PostgresMemberStore(connect),
-                          api_factory=lambda: HttpQueries(base_urls(env), store, clock))
+                          api_factory=lambda: HttpQueries(base_urls(env), store, clock),
+                          cleanup=DailyCleanup(PostgresRetention(connect)))
 
 
 def main() -> None:

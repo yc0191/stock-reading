@@ -84,7 +84,7 @@ def test_two_passing_days_post_day_comments_final_comment_and_remove_label(w):
     assert "10.00%" in t.comments[0] and "< 0.5" in t.comments[0] and "사람 확인" not in t.comments[0]
     assert "verdict=pass" in t.comments[2] and "결과: 통과" in t.comments[2]
     assert "check-passed" not in t.comments[2] and "check-failed" not in t.comments[2]
-    assert t.remove_labels == ["verifying"]
+    assert t.remove_labels == ["verifying"] and t.add_labels == [] and t.close is True
 
 
 def test_any_failing_day_makes_check_failed(w):
@@ -93,6 +93,35 @@ def test_any_failing_day_makes_check_failed(w):
     w.result(TUE, 801)
     t = w.run(TUE).todo[801]
     assert "verdict=fail" in t.comments[-1] and t.remove_labels == ["verifying"]
+    assert t.add_labels == ["needs-decision"]
+
+
+def test_mixed_attempts_finishing_together_leave_only_needs_decision(w):
+    # 상태 라벨은 이슈마다 하나라, 같은 이슈의 통과 시도와 실패 시도가 함께 끝나면 결정을 기다리는 쪽만 단다.
+    w.criteria(801, days=1, attempt="t1")
+    w.criteria(801, days=1, attempt="t2")
+    w.result(MON, 801, attempt="t1")
+    doc_path = w.results_dir / MON / "post-close.json"
+    doc = json.loads(doc_path.read_text())
+    doc["checks"].append({**doc["checks"][0], "attempt": "t2", "criteria_hash": w.hashes[(801, "t2")],
+                          "metrics": [{"key": "m1", "value": 0.9, "pass": "< 0.5", "verdict": "fail", "reason": None}]})
+    doc_path.write_text(json.dumps(doc))
+    t = w.run(MON).todo[801]
+    assert t.add_labels == ["needs-decision"] and t.remove_labels == ["verifying"] and t.close is False
+
+
+def test_issue_is_not_closed_while_another_attempt_is_still_measuring(w):
+    # 같은 이슈의 한 시도가 통과해도 다른 시도가 측정일을 덜 채웠으면 닫지 않는다.
+    w.criteria(801, days=1, attempt="t1")
+    w.criteria(801, days=2, attempt="t2")
+    w.result(MON, 801, attempt="t1")
+    doc_path = w.results_dir / MON / "post-close.json"
+    doc = json.loads(doc_path.read_text())
+    doc["checks"].append({**doc["checks"][0], "attempt": "t2", "criteria_hash": w.hashes[(801, "t2")]})
+    doc_path.write_text(json.dumps(doc))
+    t = w.run(MON).todo[801]
+    assert "verdict=pass" in t.comments[-1] and t.close is False
+    assert t.remove_labels == []
 
 
 def test_days_already_in_comments_are_not_counted_or_commented_again(w):
@@ -124,6 +153,8 @@ def test_label_removal_is_retried_without_second_final_comment(w):
     w.issues["801"]["comments"] = list(w.run(MON).todo[801].comments)
     t = w.run(MON).todo[801]
     assert t.comments == [] and t.remove_labels == ["verifying"]
+    # 앞 실행에서 닫기가 실패했어도 다시 닫는다.
+    assert t.close is True
 
 
 def test_changed_criteria_hash_is_not_counted(w):
@@ -256,7 +287,7 @@ def test_cli_writes_todo_file_and_exit_code(w, tmp_path):
             "--repo", str(w.repo), "--today", MON, "--out", str(out)]
     assert ov.main(args) == 0
     todo = json.loads(out.read_text())["issues"]["801"]
-    assert todo["remove_labels"] == ["verifying"] and "add_labels" not in todo
+    assert todo["remove_labels"] == ["verifying"] and todo["add_labels"] == [] and todo["close"] is True
     issues.write_text("{broken")
     assert ov.main(args) == 1
 

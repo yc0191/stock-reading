@@ -17,7 +17,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  actions: read
+  actions: write
   contents: read
   issues: write
   id-token: write
@@ -129,9 +129,30 @@ jobs:
                 echo "::error::댓글 달기 실패(이슈 #$n)"; failed=1; issue_failed=1; break
               fi
             done
-            # 댓글이 모두 달린 이슈만 라벨을 뗀다. 실패하면 다음 실행이 표시를 보고 이어서 한다.
+            # 댓글이 모두 달린 이슈만 라벨을 바꾼다. 상태 라벨을 먼저 달고 verifying 을 나중에 뗀다.
+            # 달기가 실패해도 verifying 이 남아 다음 실행이 이어서 하게 하려는 것이다(떼고 나면 판정 대상에서 빠진다).
             [ "$issue_failed" = 1 ] && continue
             remove=$(jq -r --arg n "$n" '.issues[$n].remove_labels | join(",")' "$todo")
+            add=$(jq -r --arg n "$n" '.issues[$n].add_labels // [] | join(",")' "$todo")
+            if [ -n "$add" ] && ! gh issue edit "$n" --repo "$REPO" --add-label "$add" >/dev/null 2>&1; then
+              echo "::error::라벨 달기 실패(이슈 #$n)"; failed=1; continue
+            fi
+            # 판정을 통과한 이슈를 닫는다. 실패하면 verifying 을 남겨 다음 실행이 이어서 닫게 한다.
+            if [ "$(jq -r --arg n "$n" '.issues[$n].close' "$todo")" = true ]; then
+              if ! gh issue close "$n" --repo "$REPO" --reason completed >/dev/null 2>&1; then
+                echo "::error::이슈 닫기 실패(이슈 #$n)"; failed=1; continue
+              fi
+              # 기본 토큰으로 닫은 이슈는 close-parent 를 부르지 않는다. 수동 실행은 예외라 직접 부른다.
+              # 이슈가 이미 닫혀 다음 실행이 다시 부르지 못하므로, 일시 오류에 대비해 몇 번 다시 부른다.
+              ok=0
+              for _ in 1 2 3; do
+                gh workflow run close-parent.yml --repo "$REPO" -f issue="$n" >/dev/null 2>&1 && { ok=1; break; }
+                sleep 5
+              done
+              if [ "$ok" = 0 ]; then
+                echo "::error::상위 이슈 확인 실행 실패(이슈 #$n)"; failed=1
+              fi
+            fi
             if [ -n "$remove" ] && ! gh issue edit "$n" --repo "$REPO" --remove-label "$remove" >/dev/null 2>&1; then
               echo "::error::라벨 떼기 실패(이슈 #$n)"; failed=1
             fi

@@ -134,7 +134,7 @@ JAVA_HOME_21=<JDK 21 경로> DAILY_E2E_SMTP_SINK=1 scripts/manual-daily-briefing
 | `collection_completed` | 수집 완료 알림 |
 | `market_closed_edition` | 휴장 알림을 받은 판 |
 
-- 보관 기간: `job_log`는 LLM 입력과 원래 응답을 담아 커지므로 30일이 지난 줄을 지웁니다. `job_run`은 작업마다 한 줄이라 작으므로 계속 둡니다. `collection_completed`는 30일이 지난 줄을 지웁니다. 정리하는 코드는 아직 없습니다.
+- 보관 기간: `job_log`는 LLM 입력과 원래 응답을 담아 커지므로 30일이 지난 줄을 지웁니다. `job_run`은 작업마다 한 줄이라 작으므로 계속 둡니다. `collection_completed`는 30일이 지난 줄을 지웁니다. 브리핑이 매일 `StoreSettings.cleanup_at`(한국 시간)이 지난 첫 확인 때 지웁니다(`retention.py`). 기간 원본은 `StoreSettings.log_retention`입니다.
 - 칸은 `services/briefing/db/migration/`의 번호 파일이 원본입니다.
 - 작업 종류, 상태, 작성 방식, 기록 종류(`entry_type`)의 값은 `job_log.py`의 enum(`JobKind`, `RunStatus`, `GeneratedBy`, `EntryType`)이 원본입니다. 새 값을 더하면 enum과 새 번호 파일을 함께 고칩니다(어긋나면 `test_job_log_schema.py`가 실패).
 
