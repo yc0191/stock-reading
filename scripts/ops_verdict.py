@@ -63,6 +63,10 @@ class IssueTodo:
     comments: list[str] = field(default_factory=list)
     remove_labels: list[str] = field(default_factory=list)
     add_labels: list[str] = field(default_factory=list)
+    # 판정을 통과해 닫을 이슈인지. 같은 이슈의 다른 시도가 실패했거나 아직 재는 중이면 run()이 끈다.
+    close: bool = False
+    # 같은 이슈에 측정일이 덜 찬 시도가 있는지.
+    pending: bool = False
 
 
 @dataclass
@@ -204,7 +208,7 @@ def final_comment(c: Criteria, verdict: str) -> str:
     return "\n".join([
         f"<!-- ops-check-final attempt={c.attempt} verdict={verdict} -->",
         f"**조치 판정 결과: {result}** 이슈 #{c.issue} 시도 {c.attempt}, 측정일 {c.days}일 완료. {detail}",
-        "`verifying` 라벨을 떼고 `ready-to-close`를 답니다. 이슈는 자동으로 닫지 않으니 확인 뒤 닫습니다." if verdict == "pass"
+        "이 이슈의 다른 시도가 없거나 모두 통과했으면 `verifying` 라벨을 떼고 이슈를 완료로 닫습니다." if verdict == "pass"
         else "`verifying` 라벨을 떼고 `needs-decision`을 답니다. 다음 시도를 정합니다."])
 
 
@@ -261,9 +265,14 @@ def judge_criteria(c: Criteria, days: dict[str, dict[str, Any] | None], info: di
         if not has_final:
             todo.comments.append(final_comment(c, verdict))
         todo.remove_labels.append("verifying")
-        # 판정 뒤 무엇을 기다리는지를 상태 라벨로 남긴다(.claude/guides/issue.md 상태 라벨).
-        todo.add_labels.append("ready-to-close" if verdict == "pass" else "needs-decision")
+        # 통과면 닫고, 실패면 다음 시도를 기다린다는 상태 라벨을 남긴다(.claude/guides/issue.md 상태 라벨).
+        if verdict == "pass":
+            todo.close = True
+        else:
+            todo.add_labels.append("needs-decision")
         report.summary.append(f"{tag}: 측정일 {c.days}일 완료, {VERDICT_LABEL[verdict]}")
+    elif actionable:
+        todo.pending = True
 
 
 def run(results_dir: Path, criteria_dir: Path, issues: dict[str, Any], repo: Path, today: date,
@@ -282,15 +291,19 @@ def run(results_dir: Path, criteria_dir: Path, issues: dict[str, Any], repo: Pat
     for todo in report.todo.values():
         todo.remove_labels = list(dict.fromkeys(todo.remove_labels))
         todo.add_labels = list(dict.fromkeys(todo.add_labels))
-        # 상태 라벨은 이슈마다 하나다. 같은 이슈의 두 시도가 함께 끝나 통과·실패가 섞이면 결정을 기다리는 쪽을 남긴다.
-        if "needs-decision" in todo.add_labels:
-            todo.add_labels = [n for n in todo.add_labels if n != "ready-to-close"]
+        # 같은 이슈의 시도 중 하나라도 실패했거나 아직 재는 중이면 닫지 않는다.
+        if "needs-decision" in todo.add_labels or todo.pending:
+            todo.close = False
+        # 아직 재는 시도가 있으면 verifying 을 남겨 다음 실행이 그 시도를 계속 판정하게 한다.
+        if todo.pending:
+            todo.remove_labels = [n for n in todo.remove_labels if n != "verifying"]
     return report
 
 
 def write_output(report: Report, out: Path) -> None:
-    issues = {str(n): {"comments": t.comments, "remove_labels": t.remove_labels, "add_labels": t.add_labels}
-              for n, t in sorted(report.todo.items()) if t.comments or t.remove_labels or t.add_labels}
+    issues = {str(n): {"comments": t.comments, "remove_labels": t.remove_labels, "add_labels": t.add_labels,
+                       "close": t.close}
+              for n, t in sorted(report.todo.items()) if t.comments or t.remove_labels or t.add_labels or t.close}
     out.write_text(json.dumps({"issues": issues, "summary": report.summary}, ensure_ascii=False, indent=2) + "\n",
                    encoding="utf-8")
 

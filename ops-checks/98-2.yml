@@ -1,0 +1,26 @@
+# #98 최근 뉴스 검색 다시 쓰기, 시도 2. 지표와 통과값은 이슈의 "시도 2 · 판정 기준" 댓글을 옮긴 것이다.
+# 시도 1과 같은 칸(searchedQueryCount·reusedQueryCount)을 쓰되, 급변동(job_kind = 'move')이 부른 재검색만 센다.
+# 데일리 판 검색어는 LLM 문장형이라 정기 검색어와 겹치지 않아 뺀다.
+# 재검색 작업 id(researchJobId)는 급변동 작업 id에서 uuid5로 만든 다른 값이라 작업 기록(job_run)과 바로 잇지 못한다.
+# 그래서 완료 알림의 추적 ID(correlationId)가 급변동 작업 기록 input의 추적 ID와 같은지로 가린다.
+# 한 추적 ID에 급변동 작업이 여럿일 수 있어 JOIN 대신 EXISTS로 완료 알림을 한 번만 센다.
+issue: 98
+attempt: 2
+fix_commit: "24b0760"
+days: 2
+metrics:
+  - key: move_research_reuse_ratio
+    # 오늘 급변동 재검색 완료의 다시 쓴 수 합 / (다시 쓴 수 + 직접 검색한 수) 합. 급변동 재검색이 없으면 비워 판정 보류.
+    sql: >-
+      WITH day AS (SELECT (now() AT TIME ZONE 'Asia/Seoul')::date::timestamp AT TIME ZONE 'Asia/Seoul' AS start),
+      done AS (SELECT (c.raw -> 'payload' ->> 'searchedQueryCount')::numeric AS searched,
+          (c.raw -> 'payload' ->> 'reusedQueryCount')::numeric AS reused
+        FROM briefing.collection_completed c, day
+        WHERE c.job_type = 'research-news' AND c.finished_at >= day.start
+          AND c.raw -> 'payload' ->> 'searchedQueryCount' IS NOT NULL
+          AND c.raw -> 'payload' ->> 'reusedQueryCount' IS NOT NULL
+          AND EXISTS (SELECT 1 FROM briefing.job_run r
+            WHERE r.job_kind = 'move' AND r.input ->> 'correlationId' = c.raw ->> 'correlationId')),
+      total AS (SELECT sum(reused) AS reused, sum(reused + searched) AS all_queries FROM done)
+      SELECT CASE WHEN coalesce(all_queries, 0) = 0 THEN NULL ELSE reused / all_queries END FROM total
+    pass: "> 0"

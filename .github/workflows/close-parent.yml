@@ -6,13 +6,19 @@ name: close-parent
 on:
   issues:
     types: [closed]
+  # 판정 워크플로가 기본 토큰으로 닫은 이슈는 위 이벤트가 오지 않아, 판정 워크플로가 이 입구로 부른다.
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: 닫힌 하위 이슈 번호
+        required: true
 
 permissions:
   issues: write
 
 # 한 줄로 세우면 GitHub가 기다리는 실행을 하나만 남기고 나머지를 취소해 어떤 상위 이슈는 닫히지 않는다. 그래서 이슈마다 따로 돌린다.
 concurrency:
-  group: close-parent-${{ github.event.issue.number }}
+  group: close-parent-${{ github.event.issue.number || inputs.issue }}
   cancel-in-progress: false
 
 jobs:
@@ -23,7 +29,7 @@ jobs:
         with:
           script: |
             const { owner, repo } = context.repo;
-            const closed = context.payload.issue.number;
+            const closed = context.payload.issue?.number ?? Number(context.payload.inputs.issue);
             const q = `query($owner: String!, $repo: String!, $n: Int!) { repository(owner: $owner, name: $repo) {
               issue(number: $n) { parent { number state subIssues(first: 100) { totalCount nodes { number state stateReason } } } } } }`;
             const parent = (await github.graphql(q, { owner, repo, n: closed })).repository.issue.parent;

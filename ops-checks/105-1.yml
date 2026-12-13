@@ -1,0 +1,27 @@
+# #105 마감 후 판의 시세 자료 조회 빠르게, 시도 1. 지표와 통과값은 이슈의 "시도 1 · 판정 기준" 댓글을 옮긴 것이다.
+# 조치는 장중 흐름 조회가 표 대신 색인만 읽게 한 색인(market V14)이다. 임시 조치(데일리 조회만 60초 대기)가 그대로라
+# 시간 초과는 일어나지 않으므로, 예전 한도(10초)를 넘긴 조회 시도의 비율을 잰다. 조회 시도마다 작업 기록(job_step)에
+# 시작·끝 시각이 남는다(단계 daily-data-request, http_queries.py).
+# 확인기는 마감 후 판 시작 알림 때 돌아 그날 마감 후 판은 아직 없다. 그래서 바로 앞 장날의 마감 후 판을 잰다.
+# 앞 장날 확인기 장부(ops.check_run)의 운영 버전이 오늘 버전과 같을 때만 잰다. 다르면 그 사이 배포가 있었던 것이라
+# 앞 장날 판이 조치 전 버전일 수 있어 비워 판정 보류한다. 오늘 버전이 조치를 담았는지는 판정 스크립트가 fix_commit으로 본다.
+issue: 105
+attempt: 1
+fix_commit: "7414d97"
+days: 2
+metrics:
+  - key: post_close_slow_daily_data_ratio
+    # 앞 장날 마감 후 판의 데일리 자료 조회 시도 중 10초 넘게 걸린 시도의 비율. 시도가 없으면 비워 판정 보류.
+    sql: >-
+      WITH prev AS (SELECT day, deploy_version FROM ops.check_run
+        WHERE day < (now() AT TIME ZONE 'Asia/Seoul')::date AND edition = 'post-close' AND market_status = 'collected'
+        ORDER BY day DESC, started_at DESC LIMIT 1),
+      win AS (SELECT prev.day::timestamp AT TIME ZONE 'Asia/Seoul' AS start, (prev.day + 1)::timestamp AT TIME ZONE 'Asia/Seoul' AS stop
+        FROM prev WHERE prev.deploy_version = current_setting('ops_checker.deploy_version')),
+      job AS (SELECT job_id FROM briefing.job_run, win
+        WHERE job_kind = 'post-close' AND started_at >= win.start AND started_at < win.stop ORDER BY started_at DESC LIMIT 1),
+      steps AS (SELECT s.finished_at - s.started_at AS took FROM briefing.job_step s JOIN job ON s.job_id = job.job_id
+        WHERE s.step = 'daily-data-request')
+      SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM steps) THEN NULL
+        ELSE (SELECT count(*) FROM steps WHERE took > interval '10 seconds')::numeric / (SELECT count(*) FROM steps) END
+    pass: "== 0"
