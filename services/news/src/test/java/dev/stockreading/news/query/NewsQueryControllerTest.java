@@ -88,7 +88,7 @@ class NewsQueryControllerTest {
                 .mapToObj(i -> new ArticleQueryRepository.StoredArticle(
                         String.format("%064d", i), "제목 " + i, i == 1 ? null : "요약 " + i, "news.example.com",
                         "https://news.example.com/articles/" + i,
-                        ARTICLES_UNTIL.minusMinutes(i).withOffsetSameInstant(ZoneOffset.UTC)))
+                        ARTICLES_UNTIL.minusMinutes(i).withOffsetSameInstant(ZoneOffset.UTC), false))
                 .toList();
     }
 

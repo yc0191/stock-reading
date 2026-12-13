@@ -8,5 +8,6 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
  */
 @JsonIgnoreProperties(ignoreUnknown = true)
 record ArticlesRequest(
-        String jobId, int seq, String symbol, String since, String until, int maxArticles, String researchJobId) {
+        String jobId, int seq, String symbol, String since, String until, int maxArticles, String researchJobId,
+        Integer marketWideMaxArticles) {
 }

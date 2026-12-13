@@ -136,8 +136,15 @@ class DailySettings:
     max_filings: int = 20
     # LLM 입력에 넣는 ETF 구성 종목 수(ETF마다). 비중 순위가 높은 종목부터 넣는다.
     max_etf_members: int = 10
-    # 마감 후 판: ETF마다 요청하는 기사 건수(최신순). 범위는 판 범위와 같다.
+    # 두 판: ETF마다 요청하는 종목·구성 종목 기사 건수(최신순). 범위는 판 범위와 같다. 요청에는 시장 전체 기사를 따로 세는
+    # 칸(marketWideMaxArticles = market_max_articles)도 함께 보내, 하루 수백 건인 시장 전체 기사가 종목 기사 자리를 빼앗지
+    # 않게 한다. 관련성 거르기에서 빠지는 기사가 있어도 ETF 칸(etf_max_articles)이 차도록 ETF 칸보다 넉넉히 받는다.
+    etf_request_articles: int = 10
+    # 두 판: ETF마다 ETF 칸에 남기는 기사 건수(최신순)
     etf_max_articles: int = 5
+    # 두 판: 뉴스처리기가 시장 전체("*")라고 표시한 기사를 환율·금리·전 거래일·밤사이·그 밖의 이슈 칸의 근거로 입력에
+    # 담는 건수 상한(최신순)이자 ETF 기사 요청의 시장 전체 건수. 재검색 없이 첫 작성에서 거시 기사를 받기 위한 것이다.
+    market_max_articles: int = 10
     # 마감 후 판의 미국 구성 종목 이슈: 비중 상위 몇 개 안의 종목을 보는지, 직전 미국 장 등락률 절댓값(%)이 이 이상이면
     # 이슈, ETF마다 보여 주는 종목 수 상한. 범위 안 공시가 있는 종목도 이슈다.
     member_rank_limit: int = 10

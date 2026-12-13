@@ -204,7 +204,7 @@ def run_morning(output, rows=None, articles=None, llm=True):
     return event.value["payload"], details, requests
 
 
-def test_watch_etfs_are_asked_too_and_unrelated_articles_never_reach_claude():
+def test_watch_etfs_are_asked_too_and_only_marked_market_wide_articles_reach_claude_as_market_wide():
     llm = FakeLlm(morning_output(symbols=("TEST01", "TEST02")))
     requests, details = Requests(), Details()
     core = DailyCore(requests, requests.api, DailyLlmWriter(llm, 3), details,
@@ -213,13 +213,16 @@ def test_watch_etfs_are_asked_too_and_unrelated_articles_never_reach_claude():
     core.api.reply(daily_response(etfs=[{**etf("TEST01"), "etf": ETF_INFO}, etf("TEST02", ())]),
                                  MORNING_AT)
     answer_news(core, requests, MORNING_AT, articles={"TEST01": [
-        article("a1", "TEST CORP A 신제품 공개", IN_RANGE), article("a2", "FAKE 지역 축제 일정 안내", IN_RANGE)]})
+        article("a1", "TEST CORP A 신제품 공개", IN_RANGE), article("a2", "FAKE 지역 축제 일정 안내", IN_RANGE),
+        {**article("a3", "FAKE 환율 흐름 기사", IN_RANGE), "marketWide": True}]})
     published(requests)
     asked = [q.payload["symbol"] for q in requests.api.of(QueryKind.ARTICLES)]
     assert asked == ["TEST01", "TEST02"]
     user = json.loads(llm.calls[0][1])
-    titles = [e["title"] for i in user["items"] if i["name"] == "ETF별 기사" for e in i["entries"]]
-    assert titles == ["TEST CORP A 신제품 공개"]
+    entries = [e for i in user["items"] if i["name"] == "ETF별 기사" for e in i["entries"]]
+    # 시장 전체 표시 기사는 거르기 없이 시장 전체 칸(etf가 "*")으로 가고, 표시 없는 관련 없는 기사는 어디에도 들지 않는다.
+    assert [(e["title"], e["etf"]) for e in entries] == [("TEST CORP A 신제품 공개", ["TEST01"]),
+                                                          ("FAKE 환율 흐름 기사", ["*"])]
     # 보유·관심은 멤버마다 달라 Claude에는 주지 않는다. 메일 본문에서만 그 멤버 기준으로 나뉜다.
     assert user["outlookEtfs"] == [{"symbol": "TEST01", "name": "TEST ETF ONE"}, {"symbol": "TEST02", "name": "TEST02"}]
     mail = published(requests)[0].value["payload"]["text"]

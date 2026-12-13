@@ -11,6 +11,7 @@ public record ArticlesPayload(String jobId, int seq, String symbol, List<Article
             String summary,
             String publishedAt,
             String publisher,
-            String url) {
+            String url,
+            boolean marketWide) {
     }
 }
