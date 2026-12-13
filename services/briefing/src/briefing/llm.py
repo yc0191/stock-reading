@@ -3,12 +3,15 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from typing import Any, Mapping, Protocol
+from typing import Any, Callable, Mapping, Protocol
 
 log = logging.getLogger(__name__)
 
 DEFAULT_MODEL = "claude-sonnet-5-5"
 MODEL_ENV = "BRIEFING_LLM_MODEL"
+# 검색어 만들기와 마지막 검토만 따로 정하는 모델. 비어 있으면 본문 쓰기와 같은 모델(MODEL_ENV)을 쓴다.
+QUERY_MODEL_ENV = "BRIEFING_LLM_QUERY_MODEL"
+REVIEW_MODEL_ENV = "BRIEFING_LLM_REVIEW_MODEL"
 API_KEY_ENV = "ANTHROPIC_API_KEY"
 KEY_PLACEHOLDERS = frozenset({"", "change-me"})
 
@@ -121,6 +124,17 @@ class LlmConfig:
     # 로그나 예외에 객체가 찍혀도 키가 나오지 않게 repr에서 뺀다.
     api_key: str = field(repr=False)
     model: str
+    # 비어 있으면 model과 같다. 단계마다 모델을 나누려면 queries_model·review_model로 읽는다.
+    query_model: str = ""
+    review_model: str = ""
+
+    @property
+    def queries_model(self) -> str:
+        return self.query_model or self.model
+
+    @property
+    def reviews_model(self) -> str:
+        return self.review_model or self.model
 
 
 def llm_config(env: Mapping[str, str]) -> LlmConfig | None:
@@ -129,7 +143,17 @@ def llm_config(env: Mapping[str, str]) -> LlmConfig | None:
     # .env.example 의 자리표시 값을 그대로 복사해도 키가 없는 것으로 본다. 그대로 쓰면 모든 호출이 실패한다.
     if api_key in KEY_PLACEHOLDERS:
         return None
-    return LlmConfig(api_key, env.get(MODEL_ENV, "").strip() or DEFAULT_MODEL)
+    return LlmConfig(api_key, env.get(MODEL_ENV, "").strip() or DEFAULT_MODEL,
+                     env.get(QUERY_MODEL_ENV, "").strip(), env.get(REVIEW_MODEL_ENV, "").strip())
+
+
+def build_review_client(env: Mapping[str, str], client_factory: Callable[[str, str], LlmClient]) -> LlmClient | None:
+    """마지막 검토 전용 클라이언트. 키가 없거나 검토 모델이 본문 쓰기 모델과 같으면 None이고, 검토도 작성기 클라이언트를 쓴다."""
+    config = llm_config(env)
+    if config is None or config.reviews_model == config.model:
+        return None
+    log.info("final-check reviews use model=%s", config.reviews_model)
+    return client_factory(config.api_key, config.reviews_model)
 
 
 class AnthropicClient:

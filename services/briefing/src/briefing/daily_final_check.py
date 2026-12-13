@@ -16,6 +16,7 @@ from briefing.daily_output import POINT_ETF, POINT_NOTABLE, DailyOutput, Point, 
 from briefing.daily_report import DailyLlmWriter, conclusion, llm_text, llm_user, summary_banned_names
 from briefing.events import EDITION_POST_CLOSE
 from briefing.final_check import BatchFixCall, FinalCheck, MailSentence, Source
+from briefing.llm import LlmClient
 from briefing.job_log import JobLogPort
 from briefing.llm_output import (
     InvalidLlmOutput,
@@ -172,8 +173,10 @@ class DailyFinalCheck:
         return replace(draft, draft=body)
 
 
-def daily_final_check(writer: DailyLlmWriter | None, job_log: JobLogPort) -> FinalCheck | None:
-    """LLM 작성기가 있을 때만 마지막 검사를 만든다. 검토·고침은 같은 Claude 클라이언트와 시도 횟수 상한을 쓴다."""
+def daily_final_check(writer: DailyLlmWriter | None, job_log: JobLogPort,
+                      review_client: LlmClient | None = None) -> FinalCheck | None:
+    """LLM 작성기가 있을 때만 마지막 검사를 만든다. 고침은 작성기의 Claude 클라이언트를 쓰고, 검토는 review_client가 있으면
+    그것을 쓴다. 시도 횟수 상한은 같다."""
     if writer is None:
         return None
-    return FinalCheck(DailyFinalCheck(writer), writer.client, writer.max_attempts, job_log)
+    return FinalCheck(DailyFinalCheck(writer), writer.client, writer.max_attempts, job_log, review_client)

@@ -40,7 +40,8 @@ PYTHONPATH=services/briefing/src services/briefing/.venv/bin/python -m briefing.
 |---|---|
 | `KAFKA_BOOTSTRAP` | Kafka 주소 |
 | `ANTHROPIC_API_KEY` | LLM 키. 비어 있거나 자리표시 값이면 시작할 때 경고를 남기고 규칙 기반(`rule-based`) 본문을 만듭니다. Parameter Store의 `briefing` 그룹에서 가져옵니다([config.md](config.md)) |
-| `BRIEFING_LLM_MODEL` | 리포트를 쓰는 모델 |
+| `BRIEFING_LLM_MODEL` | 리포트를 쓰는 모델. 문장 고치기·다시 쓰기도 이 모델입니다 |
+| `BRIEFING_LLM_QUERY_MODEL` / `BRIEFING_LLM_REVIEW_MODEL` | 재검색 검색어 만들기, 마지막 검토 호출만 따로 정하는 모델. 비우면 `BRIEFING_LLM_MODEL`과 같습니다. 작은 모델로 바꾸기 전에 `scripts/compare_llm_models.py`로 같은 입력의 결과를 견줍니다 |
 | `POSTGRES_DB` | 작업 기록 DB 이름 |
 | `BRIEFING_DB_USER` / `BRIEFING_DB_PASSWORD` | 브리핑 전용 DB 계정(값은 `.env`에만) |
 | `MARKET_API_URL` / `NEWS_API_URL` | 시세처리기·뉴스처리기 내부 조회 API 주소 |

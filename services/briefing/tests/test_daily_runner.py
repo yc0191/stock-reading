@@ -372,3 +372,16 @@ def test_the_runner_puts_llm_bodies_through_the_final_check_with_the_writers_own
     final = runner.research.final
     assert isinstance(final.adapter, MoveFinalCheck) and final.client is move_llm and final.max_attempts == 3
     assert runner.daily.final is None
+
+
+def test_review_client_reaches_both_the_move_and_the_daily_final_check(setup):
+    """검토 전용 클라이언트가 급변동·데일리 마지막 검토 두 곳 모두에 연결된다. 한쪽 인자가 빠지면 실패한다."""
+    from briefing.report import LlmWriter
+    make, _, store = setup
+    review = FakeLlm()
+    runner = main.BriefingRunner("localhost:9092", LlmWriter(FakeLlm()), store, consumer_factory=FakeConsumer,
+                                 producer_factory=FakeProducer, declare_topics=lambda _: None, api_factory=FakeApi,
+                                 daily_writer=DailyLlmWriter(FakeLlm()), review_client=review)
+    runner.open()
+    assert runner.research.final.review_client is review
+    assert runner.daily.final.review_client is review

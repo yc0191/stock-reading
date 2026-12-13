@@ -11,7 +11,7 @@ import pytest
 from fake_anthropic import as_reply
 from briefing.config import CoreSettings
 from briefing.jobs import BriefingCore
-from briefing.llm import LlmCallError
+from briefing.llm import DEFAULT_MODEL, LlmCallError
 from briefing.ports import FailureReason
 from briefing.job_log import REASON_NO_EVIDENCE, EntryType, GeneratedBy, RunStatus
 from briefing.report import LLM_INSUFFICIENT, LlmWriter
@@ -794,3 +794,6 @@ def test_query_writer_is_built_only_with_an_llm_key(fake_sdk):
     writer = build_query_writer({"ANTHROPIC_API_KEY": FAKE_KEY}, AnthropicClient)
     assert (writer.max_queries, writer.max_attempts) == (S.max_research_queries, S.research_query_attempts)
     assert FAKE_KEY not in repr(writer)
+    assert writer.client.model == DEFAULT_MODEL
+    split = build_query_writer({"ANTHROPIC_API_KEY": FAKE_KEY, "BRIEFING_LLM_QUERY_MODEL": "claude-haiku-5-5"}, AnthropicClient)
+    assert split.client.model == "claude-haiku-5-5"

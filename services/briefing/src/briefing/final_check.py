@@ -346,6 +346,8 @@ class FinalCheck:
     client: LlmClient
     max_attempts: int
     job_log: JobLogPort = field(default_factory=DiscardJobLog)
+    # 검토 호출에만 쓰는 클라이언트(작은 모델). 없으면 고침과 같은 client로 검토한다.
+    review_client: LlmClient | None = None
 
     def run(self, draft: Any, now: datetime) -> Any:
         """마지막 검사를 거쳐 낼 본문을 돌려준다. 무엇을 왜 골랐는지는 작업 기록에 남긴다."""
@@ -398,7 +400,7 @@ class FinalCheck:
         if first_line:
             data["firstLine"] = first_line
         allowed = frozenset(s.no for s in inspection.sentences if s.fixable)
-        result = call_llm(self.client, self.max_attempts, REVIEW_SYSTEM_PROMPT, "",
+        result = call_llm(self.review_client or self.client, self.max_attempts, REVIEW_SYSTEM_PROMPT, "",
                           json.dumps(data, ensure_ascii=False), REVIEW_SCHEMA, lambda text: parse_review(text, allowed),
                           "review", job_id)
         self._record_rejected(job_id, result.rejected, now, round_no=round_no)

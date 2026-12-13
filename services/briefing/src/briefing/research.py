@@ -253,7 +253,7 @@ def build_query_writer(env: Mapping[str, str], client_factory: Callable[[str, st
     config = llm_config(env)
     if config is None:
         return None
-    return QueryWriter(client_factory(config.api_key, config.model), settings.max_research_queries,
+    return QueryWriter(client_factory(config.api_key, config.queries_model), settings.max_research_queries,
                        settings.research_query_attempts)
 
 
