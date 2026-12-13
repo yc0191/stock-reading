@@ -30,6 +30,7 @@ from briefing.daily_members import (
 from briefing.daily_morning import outlook_records
 from briefing.daily_inputs import EtfArticles, is_prev_close, member_issues, notable_candidates, prev_close_range
 from briefing.daily_relevance import split_related
+from briefing.evidence import MARKET_WIDE
 from briefing.daily_issue_notes import settle_rate_notes
 from briefing.daily_start import SEC_FILINGS_SOURCE, DailyStart
 from briefing.daily_review import MORNING_READ_FAILED, NO_ACTUAL_RATES, NO_MORNING_CALLS, PrevDayMoves, ReviewInput, parse_calls
@@ -48,11 +49,9 @@ from briefing.daily_report import (
     DailyLlmWriter,
     GENERATED_BY_LLM,
     daily_text,
-    llm_text,
     rule_based_text,
-    refs_cited_by_others,
 )
-from briefing.daily_output import DailyOutput, slot_point, with_slot_point
+from briefing.daily_output import DailyOutput
 from briefing.llm import usage_record
 from briefing.events import EDITION_MORNING, EDITION_POST_CLOSE, OutboundEvent, format_timestamp, parse_timestamp
 from briefing.job_log import (
@@ -76,7 +75,7 @@ from briefing.price_series import (closes_in_range, intraday_in_range, intraday_
 from briefing.job_step import job_scope
 from briefing.ports import FailureReason, RequestPort
 from briefing.queries import Query, QueryKind, QueryPort, QueryResult
-from briefing.sentence_research import WHOLE_REPORT, SentenceResearch
+from briefing.sentence_research import SentenceResearch
 from briefing.status import Operations, StatusPort, parse_operations
 from briefing.sources import (
     BACKGROUND_MISSING,
@@ -193,6 +192,10 @@ class _DailyJob:
     news_seq: int = 0
     news_payloads: list[dict] = field(default_factory=list)
     news_cut: int = 0
+    # 뉴스처리기가 시장 전체로 표시한 범위 안 기사(기사 번호 → 기사). 시장 전체 칸의 후보이며 ETF 관련성 거르기를 거치지 않는다.
+    market_pool: dict[str, Article] = field(default_factory=dict)
+    # 기사 응답 중 하나라도 건수·크기 상한으로 잘렸다고 알려 왔는가. 잘린 응답 안에 시장 전체 기사가 더 있었을 수 있다.
+    market_response_truncated: bool = False
     unrelated_titles: list[dict[str, Any]] = field(default_factory=list)
     excluded: dict[str, int] = field(default_factory=dict)
     sent: list[_Sent] = field(default_factory=list)
@@ -351,7 +354,6 @@ class DailyCore:
         if result.received:
             try:
                 articles = parse_articles(result.payload["articles"])
-                truncated = bool(result.payload["truncated"])
             except (KeyError, TypeError, ValueError) as error:
                 _malformed(QueryKind.ARTICLES, job.job_id, error)
         if articles is None:
@@ -364,14 +366,24 @@ class DailyCore:
         # 그 ETF와 관계없는 기사는 상한에 자리를 차지하기 전에 뺀다. 뺀 건수는 작업 기록의 excluded에 남는다.
         symbol = payload["symbol"]
         etf = next((e for e in job.etfs or () if e.symbol == symbol), None)
+        # 시장 전체 표시 기사는 시장 전체 칸 후보라 모두 pool에 넣는다. 그 ETF 관련성 거르기를 통과하면 ETF 칸에도 남기고
+        # (입력에는 기사 번호로 한 번만 실린다), 통과하지 못해도 시장 전체 칸에서 쓰이므로 관련 없음으로 세지 않는다.
+        for a in in_range:
+            if a.market_wide:
+                job.market_pool.setdefault(a.article_id, a)
+        # 응답 truncated는 시장 전체 부분 잘림도 포함해 거의 늘 true라 쓰지 않는다. 쪽마다 요청한 건수가 다 찼는지로 본다.
+        market_count = sum(1 for a in articles if a.market_wide)
+        job.market_response_truncated |= market_count >= self.settings.market_max_articles
+        etf_part_full = len(articles) - market_count >= self.settings.etf_request_articles
         related, unrelated = split_related(etf.etf if etf is not None else None, in_range, self.settings)
+        unrelated = [a for a in unrelated if not a.market_wide]
         if unrelated:
             job.excluded[EXCLUDED_UNRELATED] = job.excluded.get(EXCLUDED_UNRELATED, 0) + len(unrelated)
             # 실데이터에서 걸러낸 기사가 맞는지 볼 수 있게 제목을 작업 기록에 남긴다(로그 파일에는 쓰지 않는다).
             job.unrelated_titles.extend({"symbol": symbol, "title": a.title} for a in unrelated)
         kept = tuple(related[:self.settings.etf_max_articles])
         job.news_cut += len(related) - len(kept)
-        state.received, state.articles, state.truncated = True, kept, truncated or len(kept) < len(related)
+        state.received, state.articles, state.truncated = True, kept, etf_part_full or len(kept) < len(related)
         job.news_payloads.append(result.payload)
         self._finish(job, now)
 
@@ -453,7 +465,9 @@ class DailyCore:
             "symbol": symbol,
             "since": format_timestamp(job.range_start),
             "until": format_timestamp(job.scheduled_for),
-            "maxArticles": self.settings.etf_max_articles,
+            "maxArticles": self.settings.etf_request_articles,
+            # 시장 전체 기사는 종목 기사와 따로 세어 받는다(급변동 요청에는 보내지 않는다).
+            "marketWideMaxArticles": self.settings.market_max_articles,
         }
         self._submit(job, QueryKind.ARTICLES, STAGE_ETF_ARTICLES, payload, now, self._on_articles)
 
@@ -660,6 +674,7 @@ class DailyCore:
             return daily_input
         groups = tuple(EtfArticles(symbol, state.articles, state.received, state.truncated)
                        for symbol, state in job.news.items())
+        groups += self._market_group(job)
         if job.edition != EDITION_POST_CLOSE:
             # 아침 판은 기사만 더한다. 구성 종목 이슈와 눈에 띄는 점 후보는 마감 후 판의 것이다.
             log.info("daily %s collection: job=%s etfs=%d articles=%d articlesExcluded=%d articlesCut=%d "
@@ -680,6 +695,16 @@ class DailyCore:
                  sum(1 for g in groups if not g.received), len(filings), job.excluded.get("filings", 0),
                  len(issues), issues_cut, len(notables), job.excluded.get(EXCLUDED_UNRELATED, 0))
         return replace(daily_input, etf_articles=groups, member_issues=issues, notables=notables)
+
+    def _market_group(self, job: _DailyJob) -> tuple[EtfArticles, ...]:
+        """시장 전체로 표시된 기사를 시장 전체(MARKET_WIDE) 묶음 하나로 만든다. 판 범위 안 기사만 pool에 들어 있고
+        기사 번호로 한 번만 담는다. 최신순으로 market_max_articles까지만 담는다."""
+        rest = sorted(job.market_pool.values(), key=lambda a: a.published_at, reverse=True)
+        kept = tuple(rest[:self.settings.market_max_articles])
+        if not kept:
+            return ()
+        job.news_cut += len(rest) - len(kept)
+        return (EtfArticles(MARKET_WIDE, kept, True, len(kept) < len(rest) or job.market_response_truncated),)
 
     def _write(self, job: _DailyJob, now: datetime, daily_input: DailyInput,
                sections: tuple[Section, ...]) -> _Draft:
@@ -720,41 +745,6 @@ class DailyCore:
                      sentence_no=sentence_no, round=round, missingItems=missing,
                      llm={"input": a.llm_input, "rawOutput": a.response, "rejectReason": None,
                           "usage": usage_record(a.usage), "articleGroups": a.article_groups})
-
-    # ---- 문장 단위 재검색(어댑터가 부른다) ----
-
-    def rewrite_point(self, draft: DailyDraft, no: int, round: int, articles: tuple[Article, ...],
-                      research_articles: tuple[Article, ...], now: datetime) -> DailyDraft | None:
-        """근거가 약한 문장 하나(no는 sentence_slots의 번호)만 다시 쓰고 본문을 다시 만든다. 끝내 못 쓰면 None."""
-        current = slot_point(draft.draft.output, no)
-        rewritten_input = replace(draft.input, research_articles=research_articles)
-        sections = build_sections(rewritten_input, self.settings)
-        result = self.writer.rewrite_point(rewritten_input, sections, current, no, tuple(a.article_id for a in articles),
-                                           refs_cited_by_others(draft.draft.output, current))
-        missing = missing_items(sections)
-        for attempt in result.rejected:
-            self._detail(draft.job, STAGE_LLM, EntryType.LLM_REJECTED, REASON_LLM_REJECTED, attempt.error_type,
-                         attempt.attempt, now, sentence_no=no, round=round, missingItems=missing,
-                         llm={"input": attempt.llm_input, "rawOutput": attempt.raw_output,
-                              "rejectReason": attempt.reason, "usage": usage_record(attempt.usage)})
-        if result.point is None:
-            return None
-        self._accepted(draft.job, now, result.accepted, missing, sentence_no=no, round=round)
-        output = with_slot_point(draft.draft.output, no, result.point)
-        # 환율·금리 이슈 칸과 아침 판 ETF 예상의 근거도 초안 단계처럼 인용한 번호에 들어간다.
-        new = _Draft(llm_text(rewritten_input, sections, output), GENERATED_BY_LLM, output.cited_refs(), False,
-                     output.weak_shortfalls(), output, draft.draft.rewritten + (no,))
-        return DailyDraft(draft.job, rewritten_input, sections, new)
-
-    def rewrite_whole(self, draft: DailyDraft, round: int, research_articles: tuple[Article, ...],
-                      now: datetime) -> DailyDraft | None:
-        """근거 부족이던 보고서 전체를 재검색 기사를 더해 다시 쓴다. 끝내 못 쓰면 None(첫 결과를 낸다)."""
-        rewritten_input = replace(draft.input, research_articles=research_articles)
-        sections = build_sections(rewritten_input, self.settings)
-        new = self._write(draft.job, now, rewritten_input, sections)
-        if new.generated_by != GENERATED_BY_LLM:
-            return None
-        return DailyDraft(draft.job, rewritten_input, sections, replace(new, rewritten=(WHOLE_REPORT,)))
 
     # ---- 발행 ----
 

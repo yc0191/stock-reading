@@ -35,7 +35,7 @@ FLAT_BAND = f"{DEFAULT_DAILY_SETTINGS.flat_band_percent:g}"
 # 아침 판에 더해지는 항목 설명. 아침 판은 장이 막 시작한 뒤(평일 09:10)에 나가며, 지난 일봉이 아니라 밤사이 자료(미국 지수·환율·
 # 기사·공시·미국 종목 등락)와 개장 흐름으로 오늘을 예상한다.
 MORNING_GUIDE_EXTRA = """
-- 항목 "ETF별 기사"는 ETF마다 모아 둔 기사이며 etf 칸은 그 기사가 붙은 ETF 종목코드입니다. 항목의 missing에 있는 ETF는 기사 응답을 받지 못한 것이라 기사가 없는 것이 아니라 모르는 것입니다.
+- 항목 "ETF별 기사"는 ETF마다 모아 둔 기사이며 etf 칸은 그 기사가 붙은 ETF 종목코드입니다. 항목의 missing에 있는 ETF는 기사 응답을 받지 못한 것이라 기사가 없는 것이 아니라 모르는 것입니다. etf 칸이 ["*"]뿐인 기사는 특정 ETF가 아니라 시장 전체 기사(환율·금리·증시·거시 기사)이며, 환율·금리·전 거래일 한국 증시·밤사이 이슈·그 밖의 이슈 칸의 근거로 쓸 수 있습니다.
 - 항목 "ETF별 개장 흐름"은 장이 열린 뒤 판 기준 시각까지 코드가 저장된 시세로 계산한 값이며 ETF마다 한 건입니다. openRatePercent는 전일 종가 대비 시가 등락률(%), flowRatePercent는 장 시작 뒤 첫 시세(startAt)부터 마지막 시세(endAt)까지의 등락률(%), rateVsPrevClosePercent는 전일 종가 대비 마지막 시세의 등락률(%)이며 minutesBeforeAsOf는 마지막 시세가 판 기준 시각보다 몇 분 전인지입니다. openSource가 "first-snapshot"이면 시세 원문에 시가 칸이 없어 장 시작 뒤 첫 시세를 시가로 쓴 것입니다. 값이 null이면 그 숫자는 모르는 것입니다. 항목의 missing에 있는 ETF는 개장 흐름 자료가 없는 것입니다.
 - outlookEtfs는 오늘 방향을 예상할 ETF 목록입니다.
 - 항목 "환율"의 usdKrw(있을 때만 담깁니다)는 코드가 원문의 원/달러 행에서 꺼낸 값이며 value는 원/달러 환율, change는 전일대비, ratePercent는 등락률(%)입니다. 환율 숫자는 usdKrw의 값을 씁니다.
@@ -56,12 +56,14 @@ MORNING_RULES = """규칙:
 - 상태가 "없음"인 항목을 추측으로 채우지 않습니다.
 - etfs는 outlookEtfs에 있는 ETF마다 정확히 하나씩 씁니다(보유와 관심 모두). symbol은 그 ETF의 종목코드입니다. direction은 "상승", "하락", "보합", "예상 어려움" 중 하나이고, reason은 그 방향을 예상한 이유 한 문장입니다.
 - 방향의 근거는 그 ETF의 이름·추종 대상·담긴 종목과 관련된 기사(ETF별 기사), 담긴 미국 종목의 직전 장 등락, 미국 지수, 해외 시세, 환율, 공시, 그 ETF의 개장 흐름입니다. reason은 밤사이 이슈 중 어떤 것이 그 ETF의 개장 직후 움직임으로 이어졌는지를 씁니다(밤사이 이슈의 번호는 쓰지 않고 내용을 짧게 씁니다). 개장 흐름의 숫자는 본문에 코드가 따로 보이므로 reason에 되풀이하지 않고, 개장 흐름을 근거로 썼으면 그 ETF의 개장 흐름 번호를 refs에 넣습니다. etfInfo는 맥락일 뿐 ref가 없어 인용하지 않습니다.
+- 그 ETF에 담긴 미국 종목의 직전 장 등락은 etfInfo 구성 종목(members)의 symbol과 항목 "미국 종목 직전 장 등락"의 ticker가 같은 것을 찾아 맞춥니다. 비중(weightPercent, rank)이 큰 종목이 크게 움직였으면 그 ETF 예상의 단서이며, 그 종목의 등락 번호를 refs에 넣습니다. 맞는 종목이 입력에 없으면 단서가 없는 것입니다.
 - 방향이 "상승", "하락", "보합"이면 reason의 refs에 근거 번호를 하나 이상 넣습니다. 근거가 약해 방향을 정하기 어려우면 direction을 "예상 어려움"으로 쓰고, reason에 근거가 부족한 점을 쓰고, refs는 빈 목록으로 두고 weak를 true로 합니다.
 - 환율이나 금리가 어떤 ETF 예상의 단서이면 reason 문장 안에 끼워 넣지 말고 문장 끝에 "(환율 이슈 참고)", "(금리 이슈 참고)"처럼 괄호로 짧게 붙입니다. 둘 다 단서이면 "(환율·금리 이슈 참고)" 하나로 붙입니다. 숫자는 되풀이하지 않습니다.
 - fxIssue는 환율 이슈 칸입니다. 환율은 모든 ETF에 영향을 주므로 ETF와 따로 씁니다. 항목 "환율"의 usdKrw(원/달러 값, 전일대비)를 짧게 들고, 환율을 다룬 기사로 환율이 왜 움직였는지와 오늘 ETF들에 줄 수 있는 영향을 한 문장으로 씁니다. 근거 번호는 refs에 넣고 weak·shortfall을 냅니다.
 - rateIssue는 금리 이슈 칸입니다. 금리는 모든 ETF에 영향을 주므로 ETF와 따로 씁니다. 입력의 기사 중 금리(기준금리, 국채금리, 시장금리 등)를 다룬 기사를 근거로 한 문장을 쓰고, 금리 숫자는 그 기사에 적힌 것만 씁니다. 금리를 다룬 기사가 없으면 "받은 자료에 금리 관련 기사가 없습니다."로 쓰고 refs는 빈 목록, weak는 true로 합니다. etfs의 reason에서 금리 기사를 인용했거나 "(금리 이슈 참고)"를 붙였다면 rateIssue는 그 기사를 근거로 쓰고 기사가 없다고 쓰지 않습니다.
-- ETF·담긴 종목·추종 대상과 관련 없는 기사는 인용하지 않습니다.
+- ETF·담긴 종목·추종 대상과 관련 없는 기사는 인용하지 않습니다. 다만 etf 칸이 ["*"]뿐인 시장 전체 기사는 ETF별 이유·예상에는 쓰지 않고 환율·금리·밤사이·그 밖의 이슈 같은 시장 전체 칸에만 인용합니다.
 - 문장마다 weak(근거 약함 여부)와 shortfall(부족한 점)을 냅니다. 그 문장을 뒷받침하는 자료가 약하면(범위가 맞지 않거나, 간접 정보뿐이거나, 세부가 자료에 없으면) weak를 true로 하고 shortfall에 어떤 자료가 더 있어야 하는지 한 문장으로 씁니다. 근거가 충분하면 weak를 false로, shortfall을 빈 문자열로 둡니다. shortfall은 찾아야 할 자료를 말할 뿐 원인을 단정하지 않습니다.
+- etfs의 예상 문장은 앞으로의 흐름을 아직 알 수 없다는 이유만으로 weak를 true로 하지 않습니다. 예상은 원래 정해지지 않은 일을 말하는 것이라 "오늘 실제 흐름을 알 수 없다", "예상일 뿐이다" 같은 점은 부족한 점이 아닙니다. 방향의 단서(그 ETF와 관련된 기사, 담긴 종목의 직전 장 등락, 미국 지수, 해외 시세, 환율, 공시, 개장 흐름)가 하나라도 있고 reason이 그 단서에 맞으면 weak는 false입니다. 방향을 뒷받침할 단서가 입력에 없거나 그 ETF와 이어지지 않을 때만 weak를 true로 하고, shortfall에는 아직 없는 자료를 씁니다.
 - 요약할 근거가 부족하면 insufficientEvidence를 true로 하고 points와 etfs는 빈 목록으로 둡니다.
 - 투자 조언(매수·매도·보유 권유)을 하지 않습니다. 가격 전망은 etfs의 방향 예상에 한해 허용하며, 목표 가격이나 등락률 숫자를 예측하지 않습니다. points와 fxIssue·rateIssue·otherIssues·krPrevIssue에는 방향 예상을 쓰지 않습니다.
 - 숫자를 새로 계산하지 않습니다. 입력에 있는 값만 씁니다.
@@ -85,7 +87,7 @@ SYSTEM_PROMPT = (READING_GUIDE + MORNING_GUIDE_EXTRA + SAME_EVENT_GUIDE + "\n\n"
 
 # 마감 후 판 지시문: 입력 읽는 법은 아침 판과 같고, 마감 후 판에 더해지는 항목 설명과 출력 규칙이 다르다.
 POST_CLOSE_GUIDE_EXTRA = """
-- 항목 "ETF별 기사"는 ETF마다 모아 둔 기사이며 etf 칸은 그 기사가 붙은 ETF 종목코드입니다. 항목의 missing에 있는 ETF는 기사 응답을 받지 못한 것이라 기사가 없는 것이 아니라 모르는 것입니다.
+- 항목 "ETF별 기사"는 ETF마다 모아 둔 기사이며 etf 칸은 그 기사가 붙은 ETF 종목코드입니다. 항목의 missing에 있는 ETF는 기사 응답을 받지 못한 것이라 기사가 없는 것이 아니라 모르는 것입니다. etf 칸이 ["*"]뿐인 기사는 특정 ETF가 아니라 시장 전체 기사(환율·금리·증시·거시 기사)이며, 환율·금리·전 거래일 한국 증시·밤사이 이슈·그 밖의 이슈 칸의 근거로 쓸 수 있습니다.
 - 항목 "미국 구성 종목 이슈"는 ETF에 담긴 미국 종목 중 직전 장 등락이 크거나 범위 안 공시가 있는 종목입니다(rank는 비중 순위, filingRefs는 그 종목의 공시 번호). 이 이슈는 코드가 ETF 줄 아래 '↳' 줄로 따로 보여 줍니다.
 - 항목 "미국 지수"는 직전 미국 장의 지수 등락(indexRates), 항목 "환율"은 환율종합 원문입니다. 환율의 usdKrw(있을 때만 담깁니다)는 코드가 원문의 원/달러 행에서 꺼낸 값이며 value는 원/달러 환율, change는 전일대비, ratePercent는 등락률(%)입니다. 환율 숫자는 usdKrw의 값을 씁니다.
 - notableCandidates는 코드가 고른 눈에 띄는 점 후보입니다. kind가 opposite면 업종이 같은데 반대로 움직인 ETF 둘, cluster면 같은 방향으로 크게 움직인 ETF 묶음입니다. ETF 하나에 관한 이야기는 후보가 아니며 ETF 줄의 reason과 '↳' 줄이 맡습니다. symbols는 관련 ETF 종목코드, refs는 관련 근거 번호입니다.
@@ -107,7 +109,7 @@ POST_CLOSE_RULES = """규칙:
 - 환율이나 금리가 어떤 ETF 움직임의 단서이면 reason 문장 안에 끼워 넣지 말고 문장 끝에 "(환율 이슈 참고)", "(금리 이슈 참고)"처럼 괄호로 짧게 붙입니다. 둘 다 단서이면 "(환율·금리 이슈 참고)" 하나로 붙입니다. 예: "담긴 미국 종목의 움직임이 영향을 줬을 수 있습니다(환율 이슈 참고)." 숫자는 되풀이하지 않습니다(위의 0.00% ETF는 숫자를 들어 씁니다).
 - fxIssue는 환율 이슈 칸입니다. 환율은 모든 ETF에 영향을 주므로 ETF와 따로 씁니다. 항목 "환율"의 usdKrw(원/달러 값, 전일대비, 등락률)와 환율을 다룬 기사를 근거로 환율이 ETF들에 영향을 줬을 수 있는 점을 한 문장으로 씁니다. 근거 번호는 refs에 넣고 weak·shortfall을 냅니다.
 - rateIssue는 금리 이슈 칸입니다. 금리는 모든 ETF에 영향을 주므로 ETF와 따로 씁니다. 입력의 기사 중 금리(기준금리, 국채금리, 시장금리 등)를 다룬 기사를 근거로 한 문장을 쓰고, 금리 숫자는 그 기사에 적힌 것만 씁니다. 금리를 다룬 기사가 없으면 "받은 자료에 금리 관련 기사가 없습니다."로 쓰고 refs는 빈 목록, weak는 true로 합니다. etfs의 reason에서 금리 기사를 인용했거나 "(금리 이슈 참고)"를 붙였다면 rateIssue는 그 기사를 근거로 쓰고 기사가 없다고 쓰지 않습니다.
-- ETF·담긴 종목·추종 대상과 관련 없는 기사는 인용하지 않습니다.
+- ETF·담긴 종목·추종 대상과 관련 없는 기사는 인용하지 않습니다. 다만 etf 칸이 ["*"]뿐인 시장 전체 기사는 ETF별 이유·예상에는 쓰지 않고 환율·금리·밤사이·그 밖의 이슈 같은 시장 전체 칸에만 인용합니다.
 - 구성 종목 이슈는 ETF 줄 아래 '↳' 줄에 이미 보이므로 reason에서 그 종목의 이름과 등락률을 되풀이하지 않습니다. 구성 종목 이슈가 이유의 단서면 "담긴 미국 종목의 움직임이 영향을 줬을 수 있다"처럼 짧게 쓰고 그 이슈 번호를 인용합니다.
 - 항목마다 weak(근거 약함 여부)와 shortfall(부족한 점)을 냅니다. 뒷받침하는 자료가 약하면(범위가 맞지 않거나, 간접 정보뿐이거나, 세부가 자료에 없으면) weak를 true로 하고 shortfall에 어떤 자료가 더 있어야 하는지 한 문장으로 씁니다. 근거가 충분하면 weak를 false로, shortfall을 빈 문자열로 둡니다. shortfall은 찾아야 할 자료를 말할 뿐 원인을 단정하지 않으며 미국 종목의 티커를 쓰지 않습니다.
 - reviews는 reviewEtfs의 ETF마다 정확히 하나씩 씁니다. symbol은 그 ETF의 종목코드이고, reason은 아침 예상이 왜 맞았는지 또는 왜 빗나갔는지 이유 한 문장입니다. verdict를 바꾸거나 다시 판정하지 않고, 판정의 이유만 씁니다. 아침 예상의 이유(morningReason)를 그대로 되풀이하지 않고 오늘 받은 기사·환율·지수·미국 종목 같은 자료로 이유를 씁니다. 근거 번호는 reason의 refs에 넣습니다. 이 자료 어디에서도 이유를 찾지 못하면 reason을 "받은 자료에서 이유를 찾지 못했습니다."로 한 글자도 바꾸지 않고 쓰고 refs는 빈 목록으로 두며 weak를 true로 합니다. reviewEtfs가 없으면 reviews는 빈 목록입니다.
@@ -226,34 +228,34 @@ REWRITE_ADDENDUM_POST_CLOSE = """
 - 새 기사에 sameEventAs가 있거나 새 기사가 같은 사건 묶음(sameEventArticles)의 기사를 가리키면 그 기사들과 함께 읽어 종합하고, 기사끼리 수치·해석이 다르면 위의 규칙대로 양쪽을 쓰고 단정하지 않습니다.
 - 근거 번호·단정 금지·티커 금지·구성 종목 이슈 되풀이 금지 같은 위의 규칙은 그대로 지킵니다."""
 
-# 아침 판 ETF별 예상 하나를 다시 쓸 때의 출력 형식. 새 근거로 방향이 바뀔 수 있어 방향을 함께 받는다.
-OUTPUT_SCHEMA_OUTLOOK_REWRITE: dict[str, Any] = {
-    "type": "object",
-    "properties": {
-        "points": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {"direction": {"type": "string", "enum": list(DIRECTIONS)}, "statement": {"type": "string"},
-                               **_REASONED_ITEM},
-                "required": ["direction", "statement", "refs", "weak", "shortfall"],
-                "additionalProperties": False,
-            },
-        },
-        "insufficientEvidence": {"type": "boolean"},
+# 같은 판의 첫 작성·문장 다시 쓰기·마지막 검사가 함께 쓰는 출력 형식. 출력 형식이 호출마다 다르면 지시문 앞부분이 달라져
+# 근거 캐시를 서로 읽지 못하므로, 판마다 형식 하나로 맞추고 호출별 모양은 덧붙임이 알린다. 첫 작성의 칸은 그대로 두되
+# 다시 쓰기가 내지 않는 칸을 위해 필수는 공통 칸(points가 있으면 insufficientEvidence)만 둔다. 첫 작성에 빠진 칸은 파서가 거른다.
+_SHARED_POINT_ITEM: dict[str, Any] = OUTPUT_SCHEMA["properties"]["points"]["items"]
+
+
+# 마지막 검사의 한 번에 고치기 응답 칸. 이 호출도 같은 형식을 보내야 근거 캐시를 읽는다.
+_SHARED_FIXES: dict[str, Any] = {
+    "type": "array",
+    "items": {
+        "type": "object",
+        "properties": {"sentenceNo": {"type": "integer"}, "statement": {"type": "string"},
+                       "refs": {"type": "array", "items": {"type": "string"}}},
+        "required": ["sentenceNo", "statement", "refs"],
+        "additionalProperties": False,
     },
-    "required": ["points", "insufficientEvidence"],
-    "additionalProperties": False,
 }
 
-REWRITE_ADDENDUM_OUTLOOK = """
 
-다시 쓰기 요청:
-- 입력의 rewrite 칸은 근거가 약하다고 한 ETF별 예상 하나(symbol은 그 ETF 종목코드, direction은 원래 방향, sentence는 그 이유)와 그 부족한 점(shortfall)입니다. newRefs는 그 부족한 점을 채우려고 새로 찾아 researchArticles에 담은 기사의 ref입니다. otherSentenceRefs(있을 때만)는 다른 문장이 이미 이유로 인용한 기사 번호이며, 이 문장의 refs에는 넣지 않습니다.
-- 위의 출력 형식 대신 다음 JSON 하나만 냅니다. points에는 다시 쓴 예상 하나만 담고, insufficientEvidence는 false로 둡니다.
-{"points":[{"direction":"상승","statement":"...","refs":["..."],"weak":false,"shortfall":""}],"insufficientEvidence":false}
-- direction과 statement는 위의 etfs 규칙(방향의 뜻, 근거 번호, '예상 어려움'일 때 refs 빈 목록과 weak true)을 그대로 따릅니다. 새 기사로 근거가 채워졌으면 방향을 새로 정할 수 있습니다.
-- 새 기사에 없는 내용은 지어내지 않습니다."""
+def _shared_schema(first_write: dict[str, Any]) -> dict[str, Any]:
+    return {"type": "object",
+            "properties": {**first_write["properties"], "points": {"type": "array", "items": _SHARED_POINT_ITEM},
+                           "fixes": _SHARED_FIXES},
+            "required": ["insufficientEvidence"], "additionalProperties": False}
+
+
+SHARED_SCHEMA_MORNING = _shared_schema(OUTPUT_SCHEMA_MORNING)
+SHARED_SCHEMA_POST_CLOSE = _shared_schema(OUTPUT_SCHEMA_POST_CLOSE)
 
 REWRITE_ADDENDUM = """
 
@@ -265,3 +267,15 @@ REWRITE_ADDENDUM = """
 - 새 기사로 부족한 점이 채워지면 weak를 false로, 그래도 약하면 weak를 true로 하고 shortfall에 아직 부족한 점을 씁니다. 새 기사에 없는 내용은 지어내지 않습니다.
 - 새 기사에 sameEventAs가 있거나 새 기사가 같은 사건 묶음(sameEventArticles)의 기사를 가리키면 그 기사들과 함께 읽어 종합하고, 기사끼리 수치·해석이 다르면 위의 규칙대로 양쪽을 쓰고 단정하지 않습니다.
 - 근거 번호·단정 금지·ETF 이름 금지 같은 위의 규칙은 그대로 지킵니다."""
+
+# 같은 라운드에서 약한 문장 둘 이상을 한 번에 다시 쓰는 덧붙임. 출력 형식은 위의 판 공통 형식 그대로이고 모양만 알린다.
+REWRITE_BATCH_ADDENDUM = """
+
+다시 쓰기 요청(여러 문장):
+- 입력의 rewrite.sentences는 근거가 약하다고 한 문장 여러 개입니다. 항목마다 sentenceNo, sentence, 부족한 점(shortfall), 그 부족한 점을 채우려고 새로 찾아 researchArticles에 담은 기사의 ref(newRefs)가 있습니다. symbol이 있으면 그 ETF의 이유 문장입니다. kind가 "fx"면 환율 이슈 칸, "rate"면 금리 이슈 칸, "krPrev"면 전 거래일 한국 증시 칸의 문장이며 위의 fxIssue·rateIssue·krPrevIssue 규칙을 따릅니다(금리 기사가 여전히 없으면 정해진 문장을 쓰고 refs는 빈 목록, weak는 true입니다). symbol과 kind가 모두 없으면 밤사이 이슈 문장입니다. otherSentenceRefs(있을 때만)는 다른 문장이 이미 이유로 인용한 기사 번호이며, 그 문장의 refs에는 넣지 않습니다.
+- 이번에는 위의 출력 형식 대신 다음 JSON 하나만 냅니다. points에는 rewrite.sentences와 같은 개수·같은 차례로 다시 쓴 문장을 담고(첫째 항목이 첫째 문장의 결과), 다른 문장은 쓰지 않으며, insufficientEvidence는 false로 둡니다. etfs·fxIssue·rateIssue·otherIssues·krPrevIssue는 쓰지 않습니다.
+{"points":[{"statement":"...","refs":["..."],"weak":false,"shortfall":""}],"insufficientEvidence":false}
+- 문장마다 그 문장의 newRefs 기사로만 다시 씁니다. 같은 기사를 두 문장의 이유로 쓰지 않습니다. 새 기사로 부족한 점이 채워지면 weak를 false로, 그래도 약하면 weak를 true로 하고 shortfall에 아직 부족한 점을 씁니다. 새 기사에 없는 내용은 지어내지 않습니다.
+- ETF 이유, 금리 이슈, 전 거래일 이유 문장은 새 기사로도 이유를 찾지 못하면 위의 규칙대로 refs를 빈 목록으로 두고 weak를 true로 합니다.
+- 새 기사에 sameEventAs가 있거나 새 기사가 같은 사건 묶음(sameEventArticles)의 기사를 가리키면 그 기사들과 함께 읽어 종합하고, 기사끼리 수치·해석이 다르면 위의 규칙대로 양쪽을 쓰고 단정하지 않습니다.
+- 근거 번호·단정 금지·티커 금지·ETF 이름 금지·구성 종목 이슈 되풀이 금지 같은 위의 규칙은 문장마다 그대로 지킵니다."""

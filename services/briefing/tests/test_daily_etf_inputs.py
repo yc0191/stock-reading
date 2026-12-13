@@ -95,11 +95,13 @@ def item(llm, name):
 
 # ---- 요청 ----
 
-def test_one_articles_request_goes_out_per_etf_with_five_articles_and_the_edition_range(start):
+def test_one_articles_request_goes_out_per_etf_with_ten_articles_and_the_edition_range(start):
     _, requests, _, _ = start()
     payloads = articles_requested(requests)
     assert [p["symbol"] for p in payloads] == ["TEST01", "TEST02", "TEST03"]
-    assert {p["maxArticles"] for p in payloads} == {5}
+    assert {p["maxArticles"] for p in payloads} == {10}
+    # 시장 전체 기사는 종목 기사와 따로 세어 10건까지 받는다.
+    assert {p["marketWideMaxArticles"] for p in payloads} == {10}
     assert {(p["since"], p["until"]) for p in payloads} == {("2026-10-19T17:00:00+09:00", "2026-10-20T17:00:00+09:00")}
     # 같은 작업의 조회는 번호가 겹치지 않아 뉴스처리기 로그에서 서로 구별된다.
     assert len({p["seq"] for p in payloads}) == 3
@@ -110,8 +112,9 @@ def test_one_articles_request_goes_out_per_etf_with_five_articles_and_the_editio
 
 
 def test_the_article_count_comes_from_the_settings(start):
-    _, requests, _, _ = start(DailySettings(etf_max_articles=2))
-    assert {p["maxArticles"] for p in articles_requested(requests)} == {2}
+    _, requests, _, _ = start(DailySettings(etf_request_articles=2, market_max_articles=3))
+    payloads = articles_requested(requests)
+    assert {p["maxArticles"] for p in payloads} == {2} and {p["marketWideMaxArticles"] for p in payloads} == {3}
 
 
 def test_the_edition_waits_for_every_answer_then_goes_out_once(start):

@@ -186,7 +186,7 @@ def test_the_llm_gets_the_previous_close_figures_apart_from_this_mornings_summar
     assert entry["kosdaq"]["ratePercent"] == "+0.45"
     # 원문은 다시 넣지 않는다. 그날 아침 시장종합은 제 항목에 원문 그대로 있다.
     assert "response" not in entry and items["시장종합"]["entries"][0]["response"] == "{\"kr\": \"TEST\"}"
-    assert "krPrevIssue" in schema["required"]
+    assert "krPrevIssue" in schema["properties"]
 
 
 # ---- 출력 검사 ----
@@ -231,14 +231,6 @@ def test_the_fake_morning_edition_shows_the_previous_close_and_its_reason_first(
     assert "  1. 시장종합(전 거래일 마감) " + KR_LINE in payload["text"]
     assert "(10-19(월) 마감)" in payload["html"] and KR_REASON in payload["html"]
     assert payload["html"].index(KR_PREV_TITLE) < payload["html"].index(OVERNIGHT_TITLE)
-
-
-def test_the_figures_are_shown_even_when_claude_did_not_write_the_cell():
-    _, requests, _ = run_morning(FakeLlm(morning_output()))
-    [event] = published(requests)
-    lines = event.value["payload"]["text"].splitlines()
-    head = lines.index(f"■ {KR_PREV_TITLE}")
-    assert lines[head + 1:head + 3] == [f"  {KR_LINE}", ""]
 
 
 def test_the_rule_based_morning_edition_lists_the_previous_close_as_an_item():

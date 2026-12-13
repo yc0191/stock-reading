@@ -21,6 +21,8 @@ class Article:
     published_at: datetime
     publisher: str
     url: str
+    # 뉴스처리기가 시장 전체("*") 태그 기사라고 표시한 기사. 응답에 칸이 없으면 False로 본다.
+    market_wide: bool = False
 
 
 @dataclass(frozen=True)
@@ -185,7 +187,8 @@ def parse_background(item: dict) -> Background:
 def parse_articles(items: list[dict]) -> tuple[Article, ...]:
     """기사 응답의 항목들을 값 객체로 바꾼다. 칸이 없으면 KeyError, 시각이 잘못되면 ValueError."""
     return tuple(
-        Article(a["articleId"], a["title"], a["summary"], parse_timestamp(a["publishedAt"]), a["publisher"], a["url"])
+        Article(a["articleId"], a["title"], a["summary"], parse_timestamp(a["publishedAt"]), a["publisher"], a["url"],
+                a.get("marketWide") is True)
         for a in items
     )
 

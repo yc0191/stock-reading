@@ -128,6 +128,9 @@ class ArticleQueryIntegrationTest {
                 .containsExactly("q-until", "q-both", "q-market", "q-since");
         assertThat(found.get(0).publishedAt().toInstant()).isEqualTo(UNTIL.toInstant());
         assertThat(found.get(3).publishedAt().toInstant()).isEqualTo(SINCE.toInstant());
+        // "*" 태그가 붙은 기사(q-both, q-market)만 시장 전체 표시가 붙는다.
+        assertThat(found).extracting(ArticleQueryRepository.StoredArticle::marketWide)
+                .containsExactly(false, true, true, false);
     }
 
     @Test
@@ -161,6 +164,30 @@ class ArticleQueryIntegrationTest {
     void limitKeepsTheNewestArticles() {
         assertThat(repository.findByRange("ITQ001", Set.of(), SINCE, UNTIL, 2))
                 .extracting(ArticleQueryRepository.StoredArticle::title).containsExactly("q-until", "q-both");
+    }
+
+    @Test
+    void stockArticlesLeaveOutMarketOnlyArticlesAndKeepArticlesTaggedWithBoth() {
+        // q-market(시장 전체 태그만)은 빠지고, 종목과 시장 전체 태그를 함께 가진 q-both 는 종목 기사로 남아 표시가 true 다.
+        List<ArticleQueryRepository.StoredArticle> found = repository.findStockArticles("ITQ001", Set.of(), SINCE, UNTIL, 100);
+
+        assertThat(found).extracting(ArticleQueryRepository.StoredArticle::title)
+                .containsExactly("q-until", "q-both", "q-since");
+        assertThat(found).extracting(ArticleQueryRepository.StoredArticle::marketWide)
+                .containsExactly(false, true, false);
+    }
+
+    @Test
+    void marketWideOnlyReadsMarketTaggedArticlesNotAlreadyStockArticlesNewestFirst() {
+        // ITQ001 의 종목 기사에 든 q-both 는 빠지고 q-market 만 남는다. ITQ003 에는 둘 다 종목 기사가 아니라 최신순으로 나온다.
+        assertThat(repository.findMarketWideOnly("ITQ001", Set.of(), SINCE, UNTIL, 100))
+                .extracting(ArticleQueryRepository.StoredArticle::title).containsExactly("q-market");
+        List<ArticleQueryRepository.StoredArticle> found =
+                repository.findMarketWideOnly("ITQ003", Set.of("ITMEM1", "ITUS-B"), SINCE, UNTIL, 100);
+        assertThat(found).extracting(ArticleQueryRepository.StoredArticle::title).containsExactly("q-both", "q-market");
+        assertThat(found).extracting(ArticleQueryRepository.StoredArticle::marketWide).containsOnly(true);
+        assertThat(repository.findMarketWideOnly("ITQ003", Set.of(), SINCE, UNTIL, 1))
+                .extracting(ArticleQueryRepository.StoredArticle::title).containsExactly("q-both");
     }
 
     @Test

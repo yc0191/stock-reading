@@ -31,7 +31,8 @@
               "summary": { "type": "string", "maxLength": 2000, "description": "빈 문자열을 허용한다." },
               "publishedAt": { "type": "string", "format": "date-time" },
               "publisher": { "type": "string", "minLength": 1 },
-              "url": { "type": "string", "format": "uri" }
+              "url": { "type": "string", "format": "uri" },
+              "marketWide": { "type": "boolean", "description": "시장 전체(\"*\") 태그가 붙은 기사면 true. 선택 칸이며 없으면 false로 본다. 이미 응답에 든 기사가 어느 태그로 왔는지 덧붙이는 표시일 뿐 기사 목록·순서·자르는 규칙의 뜻은 바꾸지 않는다(ADR-010 '새 자료는 새 조회로'의 새 자료가 아님). 데일리 판이 시장 전체 기사를 ETF 관련성 거르기에서 빼지 않고 시장 전체 칸 근거로 쓰는 데 쓴다." }
             }
           }
         },

@@ -66,7 +66,7 @@ class ArticlesQueryTest {
         return IntStream.range(0, count)
                 .mapToObj(i -> new ArticleQueryRepository.StoredArticle(
                         String.format("%064d", i), "제목 " + i, summary, "news.example.com",
-                        "https://news.example.com/articles/" + i, NEWEST.minusMinutes(i)))
+                        "https://news.example.com/articles/" + i, NEWEST.minusMinutes(i), i == 1))
                 .toList();
     }
 
@@ -76,12 +76,24 @@ class ArticlesQueryTest {
         when(repository.findByRange(eq("TEST01"), any(), eq(SINCE), eq(UNTIL), anyInt()))
                 .thenReturn(List.of(new ArticleQueryRepository.StoredArticle(
                         String.format("%064d", 0), "제목", "요약", "news.example.com",
-                        "https://news.example.com/articles/0", utc)));
+                        "https://news.example.com/articles/0", utc, false)));
 
         answer(ContractSchemas.sample("news.articles.requested.sample.json"));
 
         List<ArticlesPayload.Article> articles = published(false);
         assertThat(articles.get(0).publishedAt()).isEqualTo("2026-10-20T16:02:00+09:00");
+    }
+
+    @Test
+    void marksOnlyMarketWideTaggedRowsWithoutChangingListOrOrder() throws IOException {
+        when(repository.findByRange(eq("TEST01"), any(), eq(SINCE), eq(UNTIL), anyInt())).thenReturn(rows(3, "요약"));
+
+        answer(ContractSchemas.sample("news.articles.requested.sample.json"));
+
+        List<ArticlesPayload.Article> articles = published(false);
+        assertThat(articles).extracting(ArticlesPayload.Article::marketWide).containsExactly(false, true, false);
+        assertThat(articles).extracting(ArticlesPayload.Article::articleId)
+                .containsExactly(String.format("%064d", 0), String.format("%064d", 1), String.format("%064d", 2));
     }
 
     @Test
@@ -95,6 +107,82 @@ class ArticlesQueryTest {
         // articleId는 저장된 article_key 그대로, 발행 시각은 RFC 3339 형식이다.
         assertThat(articles.get(0).articleId()).isEqualTo(String.format("%064d", 0));
         assertThat(articles.get(0).publishedAt()).isEqualTo("2026-10-20T16:02:00+09:00");
+    }
+
+    private static ArticleQueryRepository.StoredArticle row(String key, boolean marketWide) {
+        return new ArticleQueryRepository.StoredArticle(
+                String.format("%64s", key).replace(' ', '0'), "제목 " + key, "요약", "news.example.com",
+                "https://news.example.com/articles/" + key, NEWEST, marketWide);
+    }
+
+    private String marketWideRequest(int maxArticles, int marketWideMaxArticles) throws IOException {
+        return ContractSchemas.sample("news.articles.requested.sample.json")
+                .replace("\"maxArticles\": 300", "\"maxArticles\": " + maxArticles
+                        + ", \"marketWideMaxArticles\": " + marketWideMaxArticles);
+    }
+
+    @Test
+    void withMarketWideMaxArticlesStockArticlesFillMaxArticlesThenMarketWideArticlesFollowUpToTheirCount() throws IOException {
+        // 시장 전체 기사가 아무리 많아도 종목 기사는 maxArticles(2)까지 남고, 시장 전체 기사는 건수(2)까지만 뒤에 붙는다.
+        when(repository.findStockArticles(eq("TEST01"), any(), eq(SINCE), eq(UNTIL), eq(3)))
+                .thenReturn(List.of(row("a", false), row("b", true)));
+        when(repository.findMarketWideOnly(eq("TEST01"), any(), eq(SINCE), eq(UNTIL), eq(3)))
+                .thenReturn(List.of(row("c", true), row("d", true), row("e", true)));
+
+        answer(marketWideRequest(2, 2));
+
+        List<ArticlesPayload.Article> articles = published(true);
+        assertThat(articles).extracting(ArticlesPayload.Article::title).containsExactly("제목 a", "제목 b", "제목 c", "제목 d");
+        // 종목과 시장 전체 태그를 함께 가진 기사(b)는 종목 기사 자리에 있으면서 표시가 true 다.
+        assertThat(articles).extracting(ArticlesPayload.Article::marketWide).containsExactly(false, true, true, true);
+        verify(repository, never()).findByRange(anyString(), any(), any(), any(), anyInt());
+    }
+
+    @Test
+    void marketWideCutAloneMarksTruncatedAndNeitherCutLeavesItFalse() throws IOException {
+        when(repository.findStockArticles(anyString(), any(), any(), any(), anyInt())).thenReturn(List.of(row("a", false)));
+        when(repository.findMarketWideOnly(anyString(), any(), any(), any(), eq(2)))
+                .thenReturn(List.of(row("c", true), row("d", true)));
+        when(repository.findMarketWideOnly(anyString(), any(), any(), any(), eq(3)))
+                .thenReturn(List.of(row("c", true), row("d", true)));
+
+        answer(marketWideRequest(5, 1));
+        assertThat(published(true)).hasSize(2);
+
+        answer(marketWideRequest(5, 2));
+        assertThat(published(false)).hasSize(3);
+    }
+
+    @Test
+    void stockCutAloneMarksTruncatedWhenMarketWideFitsItsCount() throws IOException {
+        when(repository.findStockArticles(anyString(), any(), any(), any(), eq(2)))
+                .thenReturn(List.of(row("a", false), row("b", false)));
+        when(repository.findMarketWideOnly(anyString(), any(), any(), any(), anyInt())).thenReturn(List.of(row("c", true)));
+
+        answer(marketWideRequest(1, 5));
+
+        assertThat(published(true)).extracting(ArticlesPayload.Article::title).containsExactly("제목 a", "제목 c");
+    }
+
+    @Test
+    void zeroMarketWideCountSkipsTheMarketWideQuery() throws IOException {
+        when(repository.findStockArticles(anyString(), any(), any(), any(), anyInt())).thenReturn(List.of(row("a", false)));
+
+        answer(marketWideRequest(5, 0));
+
+        assertThat(published(false)).hasSize(1);
+        verify(repository, never()).findMarketWideOnly(anyString(), any(), any(), any(), anyInt());
+    }
+
+    @Test
+    void withoutMarketWideMaxArticlesTheOldMixedQueryIsUsedUnchanged() throws IOException {
+        when(repository.findByRange(eq("TEST01"), any(), eq(SINCE), eq(UNTIL), anyInt())).thenReturn(rows(3, "요약"));
+
+        answer(ContractSchemas.sample("news.articles.requested.sample.json"));
+
+        published(false);
+        verify(repository, never()).findStockArticles(anyString(), any(), any(), any(), anyInt());
+        verify(repository, never()).findMarketWideOnly(anyString(), any(), any(), any(), anyInt());
     }
 
     @Test
@@ -168,6 +256,34 @@ class ArticlesQueryTest {
         assertThat(bytes).isLessThanOrEqualTo(ArticlesQuery.MAX_ARTICLES_BYTES);
         // 버려지는 쪽은 오래된 기사다. 가장 최신 기사는 남는다.
         assertThat(articles.get(0).title()).isEqualTo("제목 0");
+    }
+
+    @Test
+    void withMarketWideMaxArticlesTheByteBudgetCutsTheMarketWidePartFirstAndKeepsStockArticles() throws IOException {
+        // 한글 2000자 요약은 약 6KB라 종목 100건(약 600KB)은 예산(800KB) 안이고, 뒤에 붙는 시장 전체 100건은 중간에서 잘린다.
+        String longSummary = "가".repeat(2000);
+        var stock = IntStream.range(0, 100).mapToObj(i -> longRow("s" + i, longSummary, false)).toList();
+        var market = IntStream.range(0, 100).mapToObj(i -> longRow("m" + i, longSummary, true)).toList();
+        when(repository.findStockArticles(anyString(), any(), any(), any(), anyInt())).thenReturn(stock);
+        when(repository.findMarketWideOnly(anyString(), any(), any(), any(), anyInt())).thenReturn(market);
+
+        answer(marketWideRequest(100, 100));
+
+        List<ArticlesPayload.Article> articles = published(true);
+        assertThat(articles).hasSizeLessThan(200);
+        assertThat(articles.subList(0, 100)).extracting(ArticlesPayload.Article::title)
+                .containsExactlyElementsOf(stock.stream().map(ArticleQueryRepository.StoredArticle::title).toList());
+        assertThat(articles.subList(100, articles.size())).extracting(ArticlesPayload.Article::marketWide)
+                .containsOnly(true);
+        long bytes = articles.stream()
+                .mapToLong(a -> JsonMapper.builder().build().writeValueAsBytes(a).length + 1).sum();
+        assertThat(bytes).isLessThanOrEqualTo(ArticlesQuery.MAX_ARTICLES_BYTES);
+    }
+
+    private static ArticleQueryRepository.StoredArticle longRow(String key, String summary, boolean marketWide) {
+        return new ArticleQueryRepository.StoredArticle(
+                String.format("%64s", key).replace(' ', '0'), "제목 " + key, summary, "news.example.com",
+                "https://news.example.com/articles/" + key, NEWEST, marketWide);
     }
 
     private static final String RESEARCH_JOB_ID = "7d4f9b52-8e6a-4c7b-b2da-1f5e3c9d7b24";

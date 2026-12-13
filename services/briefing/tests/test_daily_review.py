@@ -158,6 +158,9 @@ ALLOWED = frozenset({"E1", "E2", "B1"})
 
 def output(reviews, etfs=("TEST01", "TEST02")):
     base = json.loads(post_close_output(etfs))
+    # 이슈 칸은 근거 번호를 늘리지 않게 근거 없는 약한 칸으로 둔다.
+    base["fxIssue"] = base["rateIssue"] = {"statement": "이유를 찾지 못했습니다.", "refs": [], "weak": True,
+                                           "shortfall": "자료 필요"}
     if reviews is not None:
         base["reviews"] = reviews
     return json.dumps(base, ensure_ascii=False)

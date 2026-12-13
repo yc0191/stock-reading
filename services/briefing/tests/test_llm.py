@@ -26,6 +26,32 @@ def test_model_comes_from_env_with_sonnet_default():
     assert DEFAULT_MODEL == "claude-sonnet-5-5"
 
 
+def test_query_and_review_models_default_to_the_main_model_and_can_be_split():
+    base = {"ANTHROPIC_API_KEY": FAKE_KEY, "BRIEFING_LLM_MODEL": "claude-opus-5-5"}
+    same = llm_config(base)
+    assert (same.queries_model, same.reviews_model) == ("claude-opus-5-5", "claude-opus-5-5")
+    split = llm_config({**base, "BRIEFING_LLM_QUERY_MODEL": " claude-haiku-5-5 ", "BRIEFING_LLM_REVIEW_MODEL": "claude-sonnet-5-5"})
+    assert (split.model, split.queries_model, split.reviews_model) == ("claude-opus-5-5", "claude-haiku-5-5", "claude-sonnet-5-5")
+
+
+def test_review_client_exists_only_when_the_review_model_differs():
+    from briefing.llm import build_review_client
+
+    built = []
+
+    def factory(key, model):
+        built.append(model)
+        return object()
+
+    key = {"ANTHROPIC_API_KEY": FAKE_KEY}
+    assert build_review_client({"ANTHROPIC_API_KEY": "change-me", "BRIEFING_LLM_REVIEW_MODEL": "m"}, factory) is None
+    assert build_review_client(key, factory) is None
+    assert build_review_client({**key, "BRIEFING_LLM_REVIEW_MODEL": DEFAULT_MODEL}, factory) is None
+    assert built == []
+    assert build_review_client({**key, "BRIEFING_LLM_REVIEW_MODEL": "claude-haiku-5-5"}, factory) is not None
+    assert built == ["claude-haiku-5-5"]
+
+
 def test_config_repr_hides_the_key():
     assert FAKE_KEY not in repr(llm_config({"ANTHROPIC_API_KEY": FAKE_KEY}))
 
