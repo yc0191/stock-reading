@@ -14,10 +14,11 @@ from briefing.daily_output import POINT_ETF, POINT_NOTABLE, POINT_OUTLOOK, sente
 from briefing.job_log import JobKind
 from briefing.evidence import MARKET_WIDE
 from briefing.research import ResearchTarget
-from briefing.sentence_research import WHOLE_REPORT, WeakSentence
+from briefing.sentence_research import WHOLE_REPORT, RewriteItem, WeakSentence
 from briefing.sources import BACKGROUND_LABEL, Article
 
 if TYPE_CHECKING:
+    from briefing.daily_rewrite import DailyRewriter
     from briefing.daily_jobs import DailyCore, _DailyJob, _Draft
 
 EDITION_JOB_KINDS = (JobKind.MORNING.value, JobKind.POST_CLOSE.value)
@@ -39,6 +40,11 @@ class DailySentences:
 
     core: DailyCore
     _held_by_job: dict[str, frozenset[str] | None] = field(default_factory=dict, init=False)
+
+    def _rewriter(self) -> DailyRewriter:
+        # daily_rewrite가 daily_jobs를 가져오므로 순환을 피하려고 쓸 때 가져온다.
+        from briefing.daily_rewrite import DailyRewriter
+        return DailyRewriter(self.core)
 
     def can_research(self, draft: DailyDraft) -> bool:
         # 기사 조회 요청에는 종목코드가 필수라 보유 ETF 자료가 없으면 재검색하지 않는다.
@@ -124,11 +130,27 @@ class DailySentences:
 
     def rewrite_sentence(self, draft: DailyDraft, sentence_no: int, round: int, articles: tuple[Article, ...],
                          research_articles: tuple[Article, ...], now: datetime) -> DailyDraft | None:
-        return self.core.rewrite_point(draft, sentence_no, round, articles, research_articles, now)
+        return self._rewriter().rewrite_point(draft, sentence_no, round, articles, research_articles, now)
 
     def rewrite_whole(self, draft: DailyDraft, round: int, articles: tuple[Article, ...],
                       research_articles: tuple[Article, ...], now: datetime) -> DailyDraft | None:
-        return self.core.rewrite_whole(draft, round, research_articles, now)
+        return self._rewriter().rewrite_whole(draft, round, research_articles, now)
+
+    def research_article_limit(self) -> int | None:
+        return self.core.settings.research_article_limit
+
+    def batches_rewrites(self) -> bool:
+        return True
+
+    def rewrite_batch(self, draft: DailyDraft, items: tuple[RewriteItem, ...], research_articles: tuple[Article, ...],
+                      now: datetime) -> tuple[DailyDraft, frozenset[int]]:
+        if len(items) == 1:
+            # 한 문장이면 묶을 것이 없으므로 문장 하나를 다시 쓰는 입력 그대로 부른다.
+            (item,) = items
+            rewritten = self._rewriter().rewrite_point(draft, item.sentence_no, item.round, item.articles,
+                                                research_articles, now)
+            return (draft, frozenset()) if rewritten is None else (rewritten, frozenset({item.sentence_no}))
+        return self._rewriter().rewrite_points(draft, items, research_articles, now)
 
     def sentence_text(self, draft: DailyDraft, sentence_no: int) -> str | None:
         if sentence_no == WHOLE_REPORT:

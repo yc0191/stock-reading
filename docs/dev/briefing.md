@@ -40,7 +40,7 @@ PYTHONPATH=services/briefing/src services/briefing/.venv/bin/python -m briefing.
 |---|---|
 | `KAFKA_BOOTSTRAP` | Kafka 주소 |
 | `ANTHROPIC_API_KEY` | LLM 키. 비어 있거나 자리표시 값이면 시작할 때 경고를 남기고 규칙 기반(`rule-based`) 본문을 만듭니다. Parameter Store의 `briefing` 그룹에서 가져옵니다([config.md](config.md)) |
-| `BRIEFING_LLM_MODEL` | 리포트를 쓰는 모델. 문장 고치기·다시 쓰기도 이 모델입니다 |
+| `BRIEFING_LLM_MODEL` | 리포트를 쓰는 모델. 문장 고치기·다시 쓰기도 이 모델입니다. 데일리 판은 같은 라운드의 재검색이 모두 도착한 뒤 약한 문장 둘 이상을 호출 한 번으로 다시 씁니다(문장마다 따로 검사해 거부된 문장만 다시 부릅니다) |
 | `BRIEFING_LLM_QUERY_MODEL` / `BRIEFING_LLM_REVIEW_MODEL` | 재검색 검색어 만들기, 마지막 검토 호출만 따로 정하는 모델. 비우면 `BRIEFING_LLM_MODEL`과 같습니다. 작은 모델로 바꾸기 전에 `scripts/compare_llm_models.py`로 같은 입력의 결과를 견줍니다 |
 | `POSTGRES_DB` | 작업 기록 DB 이름 |
 | `BRIEFING_DB_USER` / `BRIEFING_DB_PASSWORD` | 브리핑 전용 DB 계정(값은 `.env`에만) |
@@ -54,7 +54,7 @@ PYTHONPATH=services/briefing/src services/briefing/.venv/bin/python -m briefing.
 
 - `CoreSettings`: 급변동 근거의 Δ·시간 범위·건수 상한, 저장 끝 알림 대기 상한, 같은 종목 변동 묶음, 재검색 상한, 같은 사건 기사 묶기(`article_group_*`, 데일리 판도 같은 값), 아침 판 개장 흐름 범위(`open_flow_*`)
 - `QuerySettings`: 내부 조회 API를 다시 부르는 규칙(응답 제한(시세처리기 데일리 자료 조회만 `daily_call_timeout`으로 따로 둠), 최대 시도, 시도 사이 간격, 동시 호출 수). 급변동·데일리 판·재검색이 함께 씁니다.
-- `DailySettings`: 데일리 판의 범위, 상한, 장 시작 시각과 급변동을 버리는 장 시작 구간, 한도 시각, 보합 폭, 차트·이벤트 크기 상한, 멈춘 작업 기준, 판의 문장 단위 재검색 요청 합계(급변동은 `CoreSettings`)
+- `DailySettings`: 데일리 판의 범위, 상한, 장 시작 시각과 급변동을 버리는 장 시작 구간, 한도 시각, 보합 폭, 차트·이벤트 크기 상한, 멈춘 작업 기준, 판의 문장 단위 재검색 요청 합계(급변동은 `CoreSettings`), 재검색 한 번이 다시 쓰기 입력에 붙이는 기사 상한(`research_article_limit`, 기본 15. 같은 사건으로 겹치는 뒤 기사를 먼저 빼고(그 재검색 안에서, 그리고 이미 붙인 다른 문장의 재검색 기사와도 비교) 찾은 순서로 자르며, 판 전체 누적 상한이 아니라 재검색 한 번마다이고 데일리 판에만 적용)
 - `StoreSettings`: 작업 기록 저장을 다시 시도하는 횟수와 간격
 - 수신 루프가 한 번에 읽는 메시지 수와 시간: `main.py`의 `MAX_MESSAGES_PER_RUN`, `MAX_READ_SECONDS`
 
@@ -75,7 +75,7 @@ PYTHONPATH=services/briefing/src services/briefing/.venv/bin/python -m briefing.
 | 근거가 약한 문장 단위 재검색 | `sentence_research.py`, `research.py` |
 | 발행 직전 마지막 검사 | `final_check.py`, `move_final_check.py`, `daily_final_check.py` |
 | 데일리 판 시작, 한도 시각, 휴장 알림 | `daily_start.py` |
-| 판 작업, 멤버별 판 | `daily_jobs.py`, `daily_sentences.py`(재검색 어댑터), `daily_publish.py`(메일 이벤트·차트·서버 상태 절), `daily_members.py`, `member_store.py` |
+| 판 작업, 멤버별 판 | `daily_jobs.py`, `daily_sentences.py`(재검색 어댑터), `daily_rewrite.py`(문장 단위 다시 쓰기와 그 작업 기록), `daily_publish.py`(메일 이벤트·차트·서버 상태 절), `daily_members.py`, `member_store.py` |
 | 판 입력, 기사 관계 판정, 개장 흐름 | `daily_inputs.py`, `daily_relevance.py`, `open_flow.py` |
 | 마감 후 판의 아침 예상 대조, 그날 급변동, 아침 판의 전 거래일 급변동 | `daily_review.py`, `daily_post_close.py`의 `moves_lines`, `daily_morning.py` |
 | 서버 상태 절 | `status.py` |

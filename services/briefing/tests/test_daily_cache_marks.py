@@ -93,3 +93,35 @@ def test_the_shared_schema_only_requires_what_every_call_returns(schema):
     assert schema["required"] == ["insufficientEvidence"]
     item = schema["properties"]["points"]["items"]
     assert set(item["required"]) == {"statement", "refs", "weak", "shortfall"} and "direction" not in item["properties"]
+
+
+def test_the_batch_rewrite_retry_keeps_the_schema_system_evidence_block_and_text_before_rewrite(edition, fake_sdk):
+    from test_weak_research_daily import two_weak
+
+    flow = DailyFlow(edition, [], [])
+    flow.report_llm.outputs = [
+        two_weak(flow),
+        daily_output(point("둘째 문장을 다시 썼습니다.", "r1"), point("지어낸 근거가 영향을 줬을 수 있습니다.", "r9")),
+        daily_output(point("셋째 문장을 다시 썼습니다.", "r3")),
+    ]
+    flow.query_llm.outputs = [queries("검색어 하나"), queries("검색어 둘")]
+    client = sdk_backed(flow, fake_sdk)
+    flow.to_first_report()
+    flow.complete(flow.rid(2))
+    flow.complete(flow.rid(3))
+    flow.stable_jobs({flow.rid(2): [in_range(flow)], flow.rid(3): [in_range(flow, "r3")]})
+
+    first, batch, retry = client._client.messages.requests
+    shared = SHARED_SCHEMA_MORNING if edition == "morning" else SHARED_SCHEMA_POST_CLOSE
+    assert first["output_config"] == batch["output_config"] == retry["output_config"] == {
+        "format": {"type": "json_schema", "schema": shared}}
+    assert first["system"] == batch["system"] == retry["system"]
+    batch_blocks, retry_blocks = batch["messages"][0]["content"], retry["messages"][0]["content"]
+    # 근거 블록 경계(캐시 표시 위치)와 지시문 블록이 같고, 호출마다 달라지는 것은 맨 끝 rewrite 칸뿐이다.
+    assert [b.get("cache_control") for b in batch_blocks] == [b.get("cache_control") for b in retry_blocks]
+    at = next(n for n, b in enumerate(retry_blocks) if '"rewrite"' in b["text"])
+    assert batch_blocks[:at] == retry_blocks[:at] and '"rewrite"' in batch_blocks[at]["text"]
+    assert batch_blocks[at + 1:] == retry_blocks[at + 1:] and "다시 쓰기 요청(여러 문장)" in retry_blocks[-1]["text"]
+    assert "cache_control" in retry_blocks[0]
+    before = lambda call: "".join(b["text"] for b in call["messages"][0]["content"]).split('"rewrite"')[0]
+    assert before(batch) == before(retry) and before(batch) != ""

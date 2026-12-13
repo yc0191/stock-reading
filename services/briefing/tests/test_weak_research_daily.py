@@ -327,8 +327,9 @@ def test_a_weak_morning_outlook_is_sent_as_weak_without_research():
 
 def test_daily_with_several_weak_sentences_sends_one_separate_research_job_per_sentence(edition):
     flow = DailyFlow(edition, [], [])
-    flow.report_llm.outputs = [two_weak(flow), daily_output(point("둘째 문장을 다시 썼습니다.", "r1")),
-                               daily_output(point("셋째 문장을 다시 썼습니다.", "r3"))]
+    # 같은 라운드의 약한 문장은 다시 쓰기 LLM 호출 하나로 묶는다(문장마다 응답 하나, 같은 차례).
+    flow.report_llm.outputs = [two_weak(flow), daily_output(point("둘째 문장을 다시 썼습니다.", "r1"),
+                                                            point("셋째 문장을 다시 썼습니다.", "r3"))]
     flow.query_llm.outputs = [queries("검색어 하나"), queries("검색어 둘")]
     flow.to_first_report()
 
@@ -336,11 +337,21 @@ def test_daily_with_several_weak_sentences_sends_one_separate_research_job_per_s
     assert [json.loads(c[1])["shortfall"] for c in flow.query_llm.calls] == [SHORTFALL, SECOND_SHORTFALL]
     flow.complete(flow.rid(2))
     flow.complete(flow.rid(3))
-    flow.stable_jobs({flow.rid(2): [in_range(flow)], flow.rid(3): [in_range(flow, "r3")]})
+    flow.stable([in_range(flow)], flow.rid(2))
+    # 다른 재검색이 아직 안 끝났으면 기다린다.
+    assert len(flow.report_llm.calls) == 1 and flow.published() == []
+    flow.stable([in_range(flow, "r3")], flow.rid(3))
 
+    assert len(flow.report_llm.calls) == 2
+    sentences = json.loads(flow.report_llm.calls[1][1])["rewrite"]["sentences"]
+    assert [(x["sentenceNo"], x["newRefs"]) for x in sentences] == [(2, ["r1"]), (3, ["r3"])]
+    # 묶음 호출도 첫 작성과 같은 출력 형식이라 근거 캐시를 읽는다.
+    assert flow.report_llm.calls[1][2] == flow.report_llm.calls[0][2]
     (event,) = flow.published()
     text = event.value["payload"]["text"]
     assert "둘째 문장을 다시 썼습니다." in text and "셋째 문장을 다시 썼습니다." in text
+    # 문장마다 결과 기록이 남는다.
+    assert [(e.sentence_no, e.round) for e in flow.records.of_type(EntryType.SENTENCE_REWRITTEN)] == [(2, 1), (3, 1)]
     assert "지수가 오른 가운데 자료가 있습니다." in text and "근거 약함" not in text
     (result,) = flow.records.results()
     assert (result.research_count, result.weak_count) == (2, 0)
@@ -445,16 +456,16 @@ def test_daily_total_time_limit_publishes_the_body_at_that_moment(edition):
 
 def test_daily_article_already_used_by_another_sentence_is_not_used_again(edition):
     flow = DailyFlow(edition, [], [])
-    flow.report_llm.outputs = [two_weak(flow), daily_output(point("둘째 문장을 다시 썼습니다.", "r1")),
-                               daily_output(point("셋째 문장을 다시 썼습니다.", "r3"))]
+    flow.report_llm.outputs = [two_weak(flow), daily_output(point("둘째 문장을 다시 썼습니다.", "r1"),
+                                                            point("셋째 문장을 다시 썼습니다.", "r3"))]
     flow.query_llm.outputs = [queries("검색어 하나"), queries("검색어 둘")]
     flow.to_first_report()
     flow.complete(flow.rid(2))
     flow.complete(flow.rid(3))
     flow.stable_jobs({flow.rid(2): [in_range(flow)], flow.rid(3): [in_range(flow), in_range(flow, "r3")]})
 
-    third = json.loads(flow.report_llm.calls[2][1])["rewrite"]
-    assert third["sentenceNo"] == 3 and third["newRefs"] == ["r3"]
+    batch = json.loads(flow.report_llm.calls[1][1])["rewrite"]["sentences"]
+    assert [(x["sentenceNo"], x["newRefs"]) for x in batch] == [(2, ["r1"]), (3, ["r3"])]
     (event,) = flow.published()
     assert "https://news.example.com/r1" in event.value["payload"]["text"]
 
@@ -615,3 +626,221 @@ def test_daily_query_llm_gets_the_etf_info_when_the_response_has_it():
     ((_, user, _),) = flow.query_llm.calls
     info = json.loads(user)["etfInfo"]
     assert info[0]["name"] == "TEST ETF ONE" and info[0]["members"][0]["name"] == "테스트회사"
+
+
+# ---- 재검색 기사 겹침·상한, 묶음 다시 쓰기 ----
+
+def titled(article_id, title, flow):
+    return {**in_range(flow, article_id), "title": title}
+
+
+def test_daily_research_articles_of_the_same_event_are_dropped_from_the_rewrite_input_but_the_first_found_stays(edition):
+    flow = DailyFlow(edition, [], [])
+    flow.report_llm.outputs = [daily_output(point("업종 소식이 영향을 줬을 수 있습니다.", flow.ref, SHORTFALL)),
+                               daily_output(point("다시 찾은 기사가 영향을 줬을 수 있습니다.", "r1"))]
+    flow.query_llm.outputs = [queries(*QUERIES)]
+    flow.to_first_report()
+    flow.complete(flow.rid(1))
+    # r2는 r1과 같은 사건(제목 낱말 셋 겹침, 6시간 이내), r3는 다른 사건이다. r2가 발행이 더 이르지만 찾은 순서가 뒤다.
+    early = {**titled("r2", "반도체 수출 급증 소식", flow), "publishedAt": (flow.at - timedelta(hours=2)).isoformat()}
+    flow.stable([titled("r1", "반도체 수출 급증 전망", flow), early, titled("r3", "환율 하락 마감", flow)], flow.rid(1))
+
+    rewrite = json.loads(flow.report_llm.calls[1][1])
+    assert [e["ref"] for e in rewrite["researchArticles"]] == ["r1", "r3"]
+    assert rewrite["rewrite"]["newRefs"] == ["r1", "r3"]
+    select = [e for e in flow.records.of_reason(ResearchReason.ARTICLES_SELECTED)][0]
+    assert [d["reason"] for d in select.data["dropped"]] == ["same_event"]
+    assert [a["articleId"] for a in select.data["used"]] == ["r1", "r3"]
+
+
+def test_daily_research_articles_over_the_limit_are_cut_in_the_found_order(edition):
+    flow = DailyFlow(edition, [], [], daily_settings=DailySettings(research_article_limit=2))
+    flow.report_llm.outputs = [daily_output(point("업종 소식이 영향을 줬을 수 있습니다.", flow.ref, SHORTFALL)),
+                               daily_output(point("다시 찾은 기사가 영향을 줬을 수 있습니다.", "r1"))]
+    flow.query_llm.outputs = [queries(*QUERIES)]
+    flow.to_first_report()
+    flow.complete(flow.rid(1))
+    flow.stable([titled("r1", "반도체 수출 급증", flow), titled("r2", "환율 하락 마감", flow),
+                 titled("r3", "금리 동결 결정", flow)], flow.rid(1))
+
+    rewrite = json.loads(flow.report_llm.calls[1][1])
+    assert [e["ref"] for e in rewrite["researchArticles"]] == ["r1", "r2"]
+    select = flow.records.of_reason(ResearchReason.ARTICLES_SELECTED)[0]
+    assert [(d["articleId"], d["reason"]) for d in select.data["dropped"]] == [("r3", "over_limit")]
+    # 잘린 기사는 근거 목록에도 없으므로 인용할 수 없다.
+    (event,) = flow.published()
+    assert "r3" not in event.value["payload"]["text"]
+
+
+def test_daily_batch_rewrite_rejects_only_the_sentence_that_cites_a_ref_outside_the_list(edition):
+    flow = DailyFlow(edition, [], [])
+    flow.report_llm.outputs = [
+        two_weak(flow),
+        daily_output(point("둘째 문장을 다시 썼습니다.", "r1"), point("지어낸 근거가 영향을 줬을 수 있습니다.", "r9")),
+        daily_output(point("셋째 문장을 다시 썼습니다.", "r3")),
+    ]
+    flow.query_llm.outputs = [queries("검색어 하나"), queries("검색어 둘")]
+    flow.to_first_report()
+    flow.complete(flow.rid(2))
+    flow.complete(flow.rid(3))
+    flow.stable_jobs({flow.rid(2): [in_range(flow)], flow.rid(3): [in_range(flow, "r3")]})
+
+    # 거부된 문장만 다시 부르고, 받아들인 둘째 문장은 그대로 둔다.
+    retry = json.loads(flow.report_llm.calls[2][1])["rewrite"]["sentences"]
+    assert [x["sentenceNo"] for x in retry] == [3]
+    (event,) = flow.published()
+    text = event.value["payload"]["text"]
+    assert "둘째 문장을 다시 썼습니다." in text and "셋째 문장을 다시 썼습니다." in text and "지어낸 근거" not in text
+    (rejected,) = flow.records.of_type(EntryType.LLM_REJECTED)
+    assert (rejected.sentence_no, rejected.round, rejected.attempts) == (3, 1, 1)
+    assert "were not given" in rejected.data["llm"]["rejectReason"]
+    assert [(e.sentence_no, e.round) for e in flow.records.of_type(EntryType.SENTENCE_REWRITTEN)] == [(2, 1), (3, 1)]
+
+
+def test_daily_batch_rewrite_that_keeps_failing_for_one_sentence_leaves_only_that_sentence_weak(edition):
+    flow = DailyFlow(edition, [], [])
+    bad = daily_output(point("둘째 문장을 다시 썼습니다.", "r1"), point("지어낸 근거가 영향을 줬을 수 있습니다.", "r9"))
+    unknown = daily_output(point("지어낸 근거가 영향을 줬을 수 있습니다.", "r9"))
+    flow.report_llm.outputs = [two_weak(flow), bad, unknown, unknown]
+    flow.query_llm.outputs = [queries("검색어 하나"), queries("검색어 둘")]
+    flow.to_first_report()
+    flow.complete(flow.rid(2))
+    flow.complete(flow.rid(3))
+    flow.stable_jobs({flow.rid(2): [in_range(flow)], flow.rid(3): [in_range(flow, "r3")]})
+
+    (event,) = flow.published()
+    text = event.value["payload"]["text"]
+    assert "둘째 문장을 다시 썼습니다." in text and "지어낸 근거" not in text
+    assert weak_shown(text, SECOND_SHORTFALL) and not weak_shown(text, SHORTFALL)
+    assert [e.attempts for e in flow.records.of_type(EntryType.LLM_REJECTED)] == [1, 2, 3]
+    (failed,) = flow.records.of_reason(ResearchReason.REWRITE_FAILED)
+    assert (failed.sentence_no, failed.round) == (3, 1)
+
+
+def test_daily_batch_rewrite_with_the_wrong_number_of_points_rejects_the_whole_call(edition):
+    flow = DailyFlow(edition, [], [])
+    flow.report_llm.outputs = [two_weak(flow), daily_output(point("둘째 문장만 다시 썼습니다.", "r1")),
+                               daily_output(point("둘째 문장을 다시 썼습니다.", "r1"),
+                                            point("셋째 문장을 다시 썼습니다.", "r3"))]
+    flow.query_llm.outputs = [queries("검색어 하나"), queries("검색어 둘")]
+    flow.to_first_report()
+    flow.complete(flow.rid(2))
+    flow.complete(flow.rid(3))
+    flow.stable_jobs({flow.rid(2): [in_range(flow)], flow.rid(3): [in_range(flow, "r3")]})
+
+    (rejected,) = flow.records.of_type(EntryType.LLM_REJECTED)
+    assert rejected.sentence_no is None and rejected.attempts == 1
+    (event,) = flow.published()
+    assert "셋째 문장을 다시 썼습니다." in event.value["payload"]["text"]
+
+
+def test_daily_batch_rewrite_still_weak_sentence_is_searched_again_after_the_batch(edition):
+    flow = DailyFlow(edition, [], [])
+    flow.report_llm.outputs = [
+        two_weak(flow),
+        daily_output(point("둘째 문장을 다시 썼습니다.", "r1"),
+                     point("셋째는 아직 약합니다.", "r3", STILL_SHORTFALL)),
+        daily_output(point("셋째 문장을 한 번 더 찾아 썼습니다.", "r4")),
+    ]
+    flow.query_llm.outputs = [queries("검색어 하나"), queries("검색어 둘"), queries("검색어 셋")]
+    flow.to_first_report()
+    flow.complete(flow.rid(2))
+    flow.complete(flow.rid(3))
+    flow.stable_jobs({flow.rid(2): [in_range(flow)], flow.rid(3): [in_range(flow, "r3")]})
+    assert flow.published() == []
+    assert [r.value["payload"]["jobId"] for r in flow.research_requests()][-1] == flow.rid(3, 2)
+    flow.complete(flow.rid(3, 2))
+    flow.stable([in_range(flow, "r4")], flow.rid(3, 2))
+
+    (event,) = flow.published()
+    assert "셋째 문장을 한 번 더 찾아 썼습니다." in event.value["payload"]["text"]
+    assert [(e.sentence_no, e.round) for e in flow.records.of_type(EntryType.SENTENCE_REWRITTEN)] == [(2, 1), (3, 1), (3, 2)]
+
+
+def test_daily_batch_rewrite_call_usage_is_recorded_once_not_per_sentence(edition):
+    flow = DailyFlow(edition, [], [])
+    flow.report_llm.outputs = [two_weak(flow), daily_output(point("둘째 문장을 다시 썼습니다.", "r1"),
+                                                            point("셋째 문장을 다시 썼습니다.", "r3"))]
+    flow.query_llm.outputs = [queries("검색어 하나"), queries("검색어 둘")]
+    flow.to_first_report()
+    flow.complete(flow.rid(2))
+    flow.complete(flow.rid(3))
+    flow.stable_jobs({flow.rid(2): [in_range(flow)], flow.rid(3): [in_range(flow, "r3")]})
+
+    rewritten = [e for e in flow.records.of_type(EntryType.REPORT_WRITTEN) if e.sentence_no is not None]
+    assert [(e.sentence_no, e.round) for e in rewritten] == [(2, 1), (3, 1)]
+    # 호출은 한 번이므로 사용량은 첫 기록에만 있고, 입력과 응답 원문은 문장마다 같이 남는다.
+    assert [e.data["llm"]["usage"] is not None for e in rewritten] == [True, False]
+    assert rewritten[0].data["llm"]["rawOutput"] == rewritten[1].data["llm"]["rawOutput"]
+
+
+def test_daily_research_article_of_the_same_event_as_one_already_attached_is_dropped_from_the_next_sentence(edition):
+    flow = DailyFlow(edition, [], [])
+    flow.report_llm.outputs = [two_weak(flow), daily_output(point("둘째 문장을 다시 썼습니다.", "r1"),
+                                                            point("셋째 문장을 다시 썼습니다.", "r6"))]
+    flow.query_llm.outputs = [queries("검색어 하나"), queries("검색어 둘")]
+    flow.to_first_report()
+    flow.complete(flow.rid(2))
+    flow.complete(flow.rid(3))
+    # 문장 3의 r5는 문장 2가 이미 붙인 r1과 같은 사건이라 빠지고, 이미 붙은 r1은 그대로 남는다. r6은 다른 사건이다.
+    flow.stable_jobs({flow.rid(2): [titled("r1", "반도체 수출 급증 전망", flow)],
+                      flow.rid(3): [titled("r5", "반도체 수출 급증 소식", flow), titled("r6", "환율 하락 마감", flow)]})
+
+    batch = json.loads(flow.report_llm.calls[1][1])
+    assert [e["ref"] for e in batch["researchArticles"]] == ["r1", "r6"]
+    assert [x["newRefs"] for x in batch["rewrite"]["sentences"]] == [["r1"], ["r6"]]
+    select = [e for e in flow.records.of_reason(ResearchReason.ARTICLES_SELECTED) if e.sentence_no == 3][0]
+    assert [(d["articleId"], d["reason"]) for d in select.data["dropped"]] == [("r5", "same_event")]
+    # 저장은 원문 그대로이므로 문장 3이 받은 기사 두 건 모두 받은 기록에 남아 있다.
+    assert len(flow.published()) == 1
+
+
+def test_daily_batch_rewrite_rejects_only_the_later_sentence_that_cites_a_new_article_an_earlier_one_cited(edition):
+    flow = DailyFlow(edition, [], [])
+    flow.report_llm.outputs = [
+        two_weak(flow),
+        daily_output(point("둘째 문장을 다시 썼습니다.", "r1"), point("셋째도 같은 기사로 썼습니다.", "r1")),
+        daily_output(point("셋째 문장을 다시 썼습니다.", "r3")),
+    ]
+    flow.query_llm.outputs = [queries("검색어 하나"), queries("검색어 둘")]
+    flow.to_first_report()
+    flow.complete(flow.rid(2))
+    flow.complete(flow.rid(3))
+    flow.stable_jobs({flow.rid(2): [in_range(flow)], flow.rid(3): [in_range(flow, "r3")]})
+
+    (rejected,) = flow.records.of_type(EntryType.LLM_REJECTED)
+    assert (rejected.sentence_no, rejected.attempts) == (3, 1)
+    assert "already cited" in rejected.data["llm"]["rejectReason"]
+    # 다시 부를 때는 받아들인 문장만 쓴 기사를 다른 문장이 쓴 것으로 알린다.
+    (retry,) = json.loads(flow.report_llm.calls[2][1])["rewrite"]["sentences"]
+    assert retry["sentenceNo"] == 3 and retry["otherSentenceRefs"] == ["r1"]
+    (event,) = flow.published()
+    text = event.value["payload"]["text"]
+    assert "둘째 문장을 다시 썼습니다." in text and "셋째 문장을 다시 썼습니다." in text and "같은 기사로" not in text
+
+
+def test_daily_sentence_waiting_for_the_round_is_rewritten_when_another_research_fails(edition):
+    # 완료 알림 대기 상한(5분)이 먼저 닿도록 전체 시간 상한을 길게 둔다.
+    flow = DailyFlow(edition, [], [], settings=CoreSettings(research_total_limit=timedelta(minutes=30)))
+    flow.report_llm.outputs = [two_weak(flow), daily_output(point("둘째 문장을 다시 썼습니다.", "r1"))]
+    flow.query_llm.outputs = [queries("검색어 하나"), queries("검색어 둘")]
+    flow.to_first_report()
+    started = flow.now
+    flow.complete(flow.rid(2))
+    flow.stable([in_range(flow)], flow.rid(2))
+    assert flow.published() == []
+
+    # 문장 3의 재검색은 끝내 완료 알림이 오지 않아 실패로 끝난다. 기다리던 문장 2는 그 자리에서 다시 쓴다.
+    flow.now = started + S.research_wait_limit
+    flow.sentences.on_tick(flow.now)
+
+    (event,) = flow.published()
+    text = event.value["payload"]["text"]
+    assert "둘째 문장을 다시 썼습니다." in text and weak_shown(text, SECOND_SHORTFALL)
+    assert [(e.sentence_no, e.round) for e in flow.records.of_type(EntryType.SENTENCE_REWRITTEN)] == [(2, 1)]
+
+
+def test_move_adapter_neither_trims_research_articles_nor_batches_rewrites():
+    from briefing.sentence_research import MoveSentences
+    adapter = MoveSentences(stage=None)
+    assert adapter.research_article_limit() is None and adapter.batches_rewrites() is False

@@ -126,6 +126,11 @@ class DailySettings:
     # 판 하나가 보낼 수 있는 문장 단위 재검색 요청 합계. 판은 ETF마다 문장이 있어 급변동(CoreSettings)보다 크게 둔다.
     # 요청은 처음에 한꺼번에 나가므로 늘려도 전체 시간 상한(CoreSettings.research_total_limit)은 그대로다.
     max_research_requests: int = 20
+    # 재검색 한 번이 가져온 기사 중 다시 쓰기 입력에 붙이는 최대 건수. 같은 사건으로 겹치는 뒤 기사를 먼저 뺀 다음 찾은 순서로 자른다.
+    # 입력이 크면 다시 쓸 때마다 같은 기사를 읽는 비용이 늘어서 둔다. 15건은 재검색 한 번마다이고 판 전체 누적 상한은 아니다.
+    # 겹침은 이미 붙인 다른 문장의 재검색 기사와도 비교해 뺀다(이미 붙인 기사는 인용됐을 수 있어 빼지 않는다).
+    # 급변동(CoreSettings)에는 적용하지 않는다.
+    research_article_limit: int = 15
 
     # 범위 시작은 예정 시각에서 직전 평일의 같은 시각이다. 그래도 이보다 오래 거슬러 가지 않는다.
     max_lookback: timedelta = timedelta(days=7)

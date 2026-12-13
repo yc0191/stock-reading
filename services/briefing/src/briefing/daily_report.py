@@ -21,6 +21,7 @@ from briefing.daily_prompts import (
     SHARED_SCHEMA_POST_CLOSE,
     REWRITE_ADDENDUM,
     REWRITE_ADDENDUM_POST_CLOSE,
+    REWRITE_BATCH_ADDENDUM,
     SYSTEM_PROMPT,
     SYSTEM_PROMPT_POST_CLOSE,
 )
@@ -68,6 +69,7 @@ from briefing.daily_output import (
     parse_output,
     parse_post_close_output,
 )
+from briefing.llm_output import parse_output_object
 
 log = logging.getLogger("briefing.daily_report")
 
@@ -363,6 +365,46 @@ class PointRewrite:
     accepted: AcceptedAttempt | None = None
 
 
+@dataclass(frozen=True)
+class PointRequest:
+    """묶어 다시 쓸 문장 하나. other_refs는 rewrite_point와 같이 다른 문장이 이미 인용한 근거 번호다."""
+
+    no: int
+    current: Point
+    new_refs: tuple[str, ...]
+    other_refs: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class RejectedPoint:
+    """묶음 호출에서 거부된 문장. no가 None이면 호출 전체(형식 오류, 문장 수 불일치, 호출 실패)가 거부된 것이다."""
+
+    no: int | None
+    error_type: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class PointsCall:
+    """묶음 다시 쓰기의 LLM 호출 하나. 받아들인 문장과 거부된 문장이 함께 들어 있고 사용량은 호출당 한 번만 센다."""
+
+    attempt: int
+    llm_input: str
+    raw_output: str | None
+    usage: LlmUsage | None
+    accepted: tuple[tuple[int, Point], ...]
+    rejected: tuple[RejectedPoint, ...]
+    article_groups: dict[str, int]
+
+
+@dataclass(frozen=True)
+class PointsRewrite:
+    calls: tuple[PointsCall, ...]
+
+    def points(self) -> dict[int, Point]:
+        return {no: point for c in self.calls for no, point in c.accepted}
+
+
 def _etfs_with_day(i: DailyInput) -> frozenset[str]:
     """이유를 써야 하는 ETF. 하루 등락이 없는 ETF는 코드가 자료 없음 줄로 쓴다."""
     return frozenset(e.symbol for e in i.etfs or () if e.has_day())
@@ -441,19 +483,7 @@ class DailyLlmWriter:
         """근거가 약한 문장 하나만 다시 쓴다. 나머지 문장은 건드리지 않는다. i와 sections에는 새로 찾은 기사까지 들어 있다.
         other_refs는 다른 문장이 인용한 근거 번호이며, 그중 기사 번호만 이 문장의 이유로 다시 쓰지 말라고 알린다."""
         groups = article_groups(sections, self.core).record()
-        rewrite: dict[str, Any] = {"sentenceNo": no,
-                                   "sentence": {"statement": current.statement, "refs": list(current.refs)},
-                                   "shortfall": current.shortfall, "newRefs": list(new_refs)}
-        if current.symbol is not None:
-            rewrite["symbol"] = current.symbol
-        # 밤사이 이슈·ETF 이유의 입력 모양은 그대로 두고, 환율·금리·전 거래일 칸에만 종류를 알린다.
-        if current.kind in (POINT_FX, POINT_RATE, POINT_KR_PREV):
-            rewrite["kind"] = current.kind
-        # 마지막 검사는 같은 기사를 두 문장이 이유로 쓰면 고치게 하므로, 다른 문장이 이미 쓴 기사를 미리 알린다.
-        articles = {e.ref for s in sections for e in s.entries if e.kind == KIND_NEWS}
-        taken = [ref for ref in dict.fromkeys(other_refs) if ref in articles]
-        if taken:
-            rewrite["otherSentenceRefs"] = taken
+        rewrite = _rewrite_item(sections, PointRequest(no, current, new_refs, other_refs))
         user = llm_user(i, sections, self.settings, self.core, {"rewrite": rewrite})
         allowed = frozenset(e.ref for s in sections for e in s.entries)
         post_close = i.edition == EDITION_POST_CLOSE
@@ -465,10 +495,6 @@ class DailyLlmWriter:
             addendum = REWRITE_ADDENDUM_POST_CLOSE
         else:
             addendum = REWRITE_ADDENDUM
-        # 이유를 찾지 못한 ETF 이유, 금리 기사가 없다는 칸, 전 거래일 이유를 찾지 못한 칸만 근거 번호 없이 둘 수 있다
-        # (근거 약함이어야 함).
-        no_refs_ok = current.kind in (POINT_ETF, POINT_FX, POINT_RATE, POINT_KR_PREV)
-        shared = not post_close and current.kind in ("", POINT_FX, POINT_RATE, POINT_KR_PREV)
         rejected: list[LlmAttempt] = []
         for attempt in range(1, self.max_attempts + 1):
             raw: str | None = None
@@ -476,29 +502,116 @@ class DailyLlmWriter:
             try:
                 reply = self.client.complete(system, user, schema, addendum)
                 raw, usage = reply.text, reply.usage
-                output = parse_output(raw, allowed, tickers, weak_without_refs=no_refs_ok)
-                if output.insufficient_evidence or len(output.points) != 1:
-                    raise InvalidDailyOutput("rewrite must return exactly one point")
-                repeated = member_repeat_reason(
-                    output.points[0].statement, _issues_by_etf(i).get(current.symbol or "", ())) \
-                    if current.kind == POINT_ETF else None
-                if repeated is not None:
-                    raise _repeat_error(repeated)
-                # 아침 판 밤사이 이슈·환율·금리는 멤버 모두에게 같은 글이라 다시 쓴 문장도 ETF 이름을 쓰면 안 된다.
-                rewritten = output.points[0]
-                if shared and (mentions_any(rewritten.statement, summary_banned_names(i))
-                               or mentions_any(rewritten.shortfall or "", summary_banned_names(i))):
-                    raise InvalidDailyOutput("point mentions an etf name or code")
+                point = self._checked_point(i, current, raw, allowed, tickers)
             except (LlmCallError, InvalidDailyOutput) as error:
                 rejected.append(LlmAttempt(attempt, type(error).__name__, str(error), user, raw,
                                             attempt_usage(usage, error)))
                 log.warning("daily LLM sentence rewrite attempt %d/%d failed for job %s: %s",
                             attempt, self.max_attempts, i.job_id, error)
                 continue
-            # 다시 쓴 문장은 원래 문장의 종류와 ETF를 이어받는다.
-            point = replace(output.points[0], kind=current.kind, symbol=current.symbol)
             return PointRewrite(point, tuple(rejected), AcceptedAttempt(attempt, user, raw, usage, groups))
         return PointRewrite(None, tuple(rejected))
+
+    def _checked_point(self, i: DailyInput, current: Point, text: str, allowed: frozenset[str],
+                       tickers: frozenset[str]) -> Point:
+        """문장 하나를 다시 쓴 응답(points 하나)을 검사한다. 하나라도 어긋나면 InvalidDailyOutput.
+
+        이유를 찾지 못한 ETF 이유, 금리 기사가 없다는 칸, 전 거래일 이유를 찾지 못한 칸만 근거 번호 없이 둘 수 있다(근거 약함이어야 함).
+        """
+        no_refs_ok = current.kind in (POINT_ETF, POINT_FX, POINT_RATE, POINT_KR_PREV)
+        post_close = i.edition == EDITION_POST_CLOSE
+        shared = not post_close and current.kind in ("", POINT_FX, POINT_RATE, POINT_KR_PREV)
+        output = parse_output(text, allowed, tickers, weak_without_refs=no_refs_ok)
+        if output.insufficient_evidence or len(output.points) != 1:
+            raise InvalidDailyOutput("rewrite must return exactly one point")
+        repeated = member_repeat_reason(
+            output.points[0].statement, _issues_by_etf(i).get(current.symbol or "", ())) \
+            if current.kind == POINT_ETF else None
+        if repeated is not None:
+            raise _repeat_error(repeated)
+        # 아침 판 밤사이 이슈·환율·금리는 멤버 모두에게 같은 글이라 다시 쓴 문장도 ETF 이름을 쓰면 안 된다.
+        rewritten = output.points[0]
+        if shared and (mentions_any(rewritten.statement, summary_banned_names(i))
+                       or mentions_any(rewritten.shortfall or "", summary_banned_names(i))):
+            raise InvalidDailyOutput("point mentions an etf name or code")
+        # 다시 쓴 문장은 원래 문장의 종류와 ETF를 이어받는다.
+        return replace(rewritten, kind=current.kind, symbol=current.symbol)
+
+    def rewrite_points(self, i: DailyInput, sections: tuple[Section, ...],
+                       requests: tuple[PointRequest, ...]) -> PointsRewrite:
+        """약한 문장 여럿을 LLM 호출 한 번으로 다시 쓴다. i와 sections에는 새로 찾은 기사까지 들어 있다.
+
+        응답의 points는 요청과 같은 개수·같은 차례여야 하고, 문장마다 따로 검사한다(근거 번호는 입력에 있는 것만).
+        검사에 걸린 문장만 다음 시도에서 다시 부르며, 받아들인 문장은 그대로 둔다. 형식 오류나 문장 수 불일치는 호출 전체를 거부한다.
+        """
+        groups = article_groups(sections, self.core).record()
+        allowed = frozenset(e.ref for s in sections for e in s.entries)
+        post_close = i.edition == EDITION_POST_CLOSE
+        tickers = self.forbidden_tickers(i) if post_close else frozenset()
+        system = SYSTEM_PROMPT_POST_CLOSE if post_close else SYSTEM_PROMPT
+        schema = SHARED_SCHEMA_POST_CLOSE if post_close else SHARED_SCHEMA_MORNING
+        remaining, calls = list(requests), []
+        new_refs = {ref for r in requests for ref in r.new_refs}
+        # 앞서 받아들인 문장이 이유로 인용한 새 재검색 기사. 같은 기사를 두 문장의 이유로 쓰면 마지막 검사가 고치게 하므로,
+        # 뒤 문장이 다시 인용하면 그 문장만 거부하고 다음 시도에서는 이 번호를 다른 문장이 쓴 것으로 알린다.
+        claimed: list[str] = []
+        for attempt in range(1, self.max_attempts + 1):
+            if not remaining:
+                break
+            user = llm_user(i, sections, self.settings, self.core, {"rewrite": {"sentences": [
+                _rewrite_item(sections, replace(r, other_refs=r.other_refs + tuple(claimed))) for r in remaining]}})
+            raw: str | None = None
+            usage: LlmUsage | None = None
+            accepted: list[tuple[int, Point]] = []
+            rejected: list[RejectedPoint] = []
+            try:
+                reply = self.client.complete(system, user, schema, REWRITE_BATCH_ADDENDUM)
+                raw, usage = reply.text, reply.usage
+                items = parse_output_object(raw, "points", InvalidDailyOutput)
+                if items["insufficientEvidence"] or len(items["points"]) != len(remaining):
+                    raise InvalidDailyOutput("rewrite must return one point per sentence, in order")
+                for request, item in zip(remaining, items["points"]):
+                    try:
+                        single = json.dumps({"points": [item], "insufficientEvidence": False}, ensure_ascii=False)
+                        point = self._checked_point(i, request.current, single, allowed, tickers)
+                        repeated = [ref for ref in point.refs if ref in claimed and ref in new_refs]
+                        if repeated:
+                            raise InvalidDailyOutput(f"article already cited by another sentence: {', '.join(repeated)}")
+                        accepted.append((request.no, point))
+                        claimed.extend(ref for ref in point.refs if ref in new_refs and ref not in claimed)
+                    except InvalidDailyOutput as error:
+                        rejected.append(RejectedPoint(request.no, type(error).__name__, str(error)))
+            except (LlmCallError, InvalidDailyOutput) as error:
+                accepted = []
+                rejected = [RejectedPoint(None, type(error).__name__, str(error))]
+                usage = attempt_usage(usage, error)
+            calls.append(PointsCall(attempt, user, raw, usage, tuple(accepted), tuple(rejected), groups))
+            if rejected:
+                log.warning("daily LLM batch rewrite attempt %d/%d rejected %d of %d sentences for job %s: %s",
+                            attempt, self.max_attempts, len(rejected), len(remaining), i.job_id,
+                            "; ".join(r.reason for r in rejected))
+            done = {no for no, _ in accepted}
+            remaining = [r for r in remaining if r.no not in done]
+        return PointsRewrite(tuple(calls))
+
+
+def _rewrite_item(sections: tuple[Section, ...], request: PointRequest) -> dict[str, Any]:
+    """다시 쓸 문장 하나의 입력 칸. 문장 하나만 다시 쓸 때는 rewrite 자체이고, 묶을 때는 rewrite.sentences의 한 항목이다."""
+    current = request.current
+    item: dict[str, Any] = {"sentenceNo": request.no,
+                            "sentence": {"statement": current.statement, "refs": list(current.refs)},
+                            "shortfall": current.shortfall, "newRefs": list(request.new_refs)}
+    if current.symbol is not None:
+        item["symbol"] = current.symbol
+    # 밤사이 이슈·ETF 이유의 입력 모양은 그대로 두고, 환율·금리·전 거래일 칸에만 종류를 알린다.
+    if current.kind in (POINT_FX, POINT_RATE, POINT_KR_PREV):
+        item["kind"] = current.kind
+    # 마지막 검사는 같은 기사를 두 문장이 이유로 쓰면 고치게 하므로, 다른 문장이 이미 쓴 기사를 미리 알린다.
+    articles = {e.ref for s in sections for e in s.entries if e.kind == KIND_NEWS}
+    taken = [ref for ref in dict.fromkeys(request.other_refs) if ref in articles]
+    if taken:
+        item["otherSentenceRefs"] = taken
+    return item
 
 
 def refs_cited_by_others(output: DailyOutput, current: Point) -> tuple[str, ...]:

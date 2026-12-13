@@ -49,11 +49,9 @@ from briefing.daily_report import (
     DailyLlmWriter,
     GENERATED_BY_LLM,
     daily_text,
-    llm_text,
     rule_based_text,
-    refs_cited_by_others,
 )
-from briefing.daily_output import DailyOutput, slot_point, with_slot_point
+from briefing.daily_output import DailyOutput
 from briefing.llm import usage_record
 from briefing.events import EDITION_MORNING, EDITION_POST_CLOSE, OutboundEvent, format_timestamp, parse_timestamp
 from briefing.job_log import (
@@ -77,7 +75,7 @@ from briefing.price_series import (closes_in_range, intraday_in_range, intraday_
 from briefing.job_step import job_scope
 from briefing.ports import FailureReason, RequestPort
 from briefing.queries import Query, QueryKind, QueryPort, QueryResult
-from briefing.sentence_research import WHOLE_REPORT, SentenceResearch
+from briefing.sentence_research import SentenceResearch
 from briefing.status import Operations, StatusPort, parse_operations
 from briefing.sources import (
     BACKGROUND_MISSING,
@@ -747,41 +745,6 @@ class DailyCore:
                      sentence_no=sentence_no, round=round, missingItems=missing,
                      llm={"input": a.llm_input, "rawOutput": a.response, "rejectReason": None,
                           "usage": usage_record(a.usage), "articleGroups": a.article_groups})
-
-    # ---- 문장 단위 재검색(어댑터가 부른다) ----
-
-    def rewrite_point(self, draft: DailyDraft, no: int, round: int, articles: tuple[Article, ...],
-                      research_articles: tuple[Article, ...], now: datetime) -> DailyDraft | None:
-        """근거가 약한 문장 하나(no는 sentence_slots의 번호)만 다시 쓰고 본문을 다시 만든다. 끝내 못 쓰면 None."""
-        current = slot_point(draft.draft.output, no)
-        rewritten_input = replace(draft.input, research_articles=research_articles)
-        sections = build_sections(rewritten_input, self.settings)
-        result = self.writer.rewrite_point(rewritten_input, sections, current, no, tuple(a.article_id for a in articles),
-                                           refs_cited_by_others(draft.draft.output, current))
-        missing = missing_items(sections)
-        for attempt in result.rejected:
-            self._detail(draft.job, STAGE_LLM, EntryType.LLM_REJECTED, REASON_LLM_REJECTED, attempt.error_type,
-                         attempt.attempt, now, sentence_no=no, round=round, missingItems=missing,
-                         llm={"input": attempt.llm_input, "rawOutput": attempt.raw_output,
-                              "rejectReason": attempt.reason, "usage": usage_record(attempt.usage)})
-        if result.point is None:
-            return None
-        self._accepted(draft.job, now, result.accepted, missing, sentence_no=no, round=round)
-        output = with_slot_point(draft.draft.output, no, result.point)
-        # 환율·금리 이슈 칸과 아침 판 ETF 예상의 근거도 초안 단계처럼 인용한 번호에 들어간다.
-        new = _Draft(llm_text(rewritten_input, sections, output), GENERATED_BY_LLM, output.cited_refs(), False,
-                     output.weak_shortfalls(), output, draft.draft.rewritten + (no,))
-        return DailyDraft(draft.job, rewritten_input, sections, new)
-
-    def rewrite_whole(self, draft: DailyDraft, round: int, research_articles: tuple[Article, ...],
-                      now: datetime) -> DailyDraft | None:
-        """근거 부족이던 보고서 전체를 재검색 기사를 더해 다시 쓴다. 끝내 못 쓰면 None(첫 결과를 낸다)."""
-        rewritten_input = replace(draft.input, research_articles=research_articles)
-        sections = build_sections(rewritten_input, self.settings)
-        new = self._write(draft.job, now, rewritten_input, sections)
-        if new.generated_by != GENERATED_BY_LLM:
-            return None
-        return DailyDraft(draft.job, rewritten_input, sections, replace(new, rewritten=(WHOLE_REPORT,)))
 
     # ---- 발행 ----
 

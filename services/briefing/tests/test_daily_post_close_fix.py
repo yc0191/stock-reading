@@ -589,7 +589,7 @@ def test_a_single_zero_percent_etf_with_a_bar_in_the_five_pm_edition_is_a_regula
 
 # ---- 다시 쓴 뒤의 근거 번호 ----
 
-def test_the_issue_refs_stay_in_the_published_evidence_after_a_sentence_is_rewritten():
+def test_the_issue_refs_stay_in_the_published_evidence_after_a_sentence_is_rewritten(monkeypatch):
     from test_weak_research_daily import DailyFlow, DailyLlm, daily_output, in_range, point
     from test_weak_research_move import SHORTFALL
     from test_research import QUERIES, queries
@@ -605,8 +605,10 @@ def test_the_issue_refs_stay_in_the_published_evidence_after_a_sentence_is_rewri
 
     flow.report_llm._post_close = with_fx_issue
     rewritten = []
-    real_rewrite = flow.core.rewrite_point
-    flow.core.rewrite_point = lambda *a, **k: rewritten.append(real_rewrite(*a, **k)) or rewritten[-1]
+    from briefing.daily_rewrite import DailyRewriter
+    real_rewrite = DailyRewriter.rewrite_point
+    monkeypatch.setattr(DailyRewriter, "rewrite_point",
+                        lambda self, *a, **k: rewritten.append(real_rewrite(self, *a, **k)) or rewritten[-1])
     flow.report_llm.outputs = [
         daily_output(point("지수가 오른 가운데 자료가 있습니다.", flow.ref),
                      point("업종 소식이 영향을 줬을 수 있습니다.", flow.ref, SHORTFALL)),

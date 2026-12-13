@@ -267,3 +267,15 @@ REWRITE_ADDENDUM = """
 - 새 기사로 부족한 점이 채워지면 weak를 false로, 그래도 약하면 weak를 true로 하고 shortfall에 아직 부족한 점을 씁니다. 새 기사에 없는 내용은 지어내지 않습니다.
 - 새 기사에 sameEventAs가 있거나 새 기사가 같은 사건 묶음(sameEventArticles)의 기사를 가리키면 그 기사들과 함께 읽어 종합하고, 기사끼리 수치·해석이 다르면 위의 규칙대로 양쪽을 쓰고 단정하지 않습니다.
 - 근거 번호·단정 금지·ETF 이름 금지 같은 위의 규칙은 그대로 지킵니다."""
+
+# 같은 라운드에서 약한 문장 둘 이상을 한 번에 다시 쓰는 덧붙임. 출력 형식은 위의 판 공통 형식 그대로이고 모양만 알린다.
+REWRITE_BATCH_ADDENDUM = """
+
+다시 쓰기 요청(여러 문장):
+- 입력의 rewrite.sentences는 근거가 약하다고 한 문장 여러 개입니다. 항목마다 sentenceNo, sentence, 부족한 점(shortfall), 그 부족한 점을 채우려고 새로 찾아 researchArticles에 담은 기사의 ref(newRefs)가 있습니다. symbol이 있으면 그 ETF의 이유 문장입니다. kind가 "fx"면 환율 이슈 칸, "rate"면 금리 이슈 칸, "krPrev"면 전 거래일 한국 증시 칸의 문장이며 위의 fxIssue·rateIssue·krPrevIssue 규칙을 따릅니다(금리 기사가 여전히 없으면 정해진 문장을 쓰고 refs는 빈 목록, weak는 true입니다). symbol과 kind가 모두 없으면 밤사이 이슈 문장입니다. otherSentenceRefs(있을 때만)는 다른 문장이 이미 이유로 인용한 기사 번호이며, 그 문장의 refs에는 넣지 않습니다.
+- 이번에는 위의 출력 형식 대신 다음 JSON 하나만 냅니다. points에는 rewrite.sentences와 같은 개수·같은 차례로 다시 쓴 문장을 담고(첫째 항목이 첫째 문장의 결과), 다른 문장은 쓰지 않으며, insufficientEvidence는 false로 둡니다. etfs·fxIssue·rateIssue·otherIssues·krPrevIssue는 쓰지 않습니다.
+{"points":[{"statement":"...","refs":["..."],"weak":false,"shortfall":""}],"insufficientEvidence":false}
+- 문장마다 그 문장의 newRefs 기사로만 다시 씁니다. 같은 기사를 두 문장의 이유로 쓰지 않습니다. 새 기사로 부족한 점이 채워지면 weak를 false로, 그래도 약하면 weak를 true로 하고 shortfall에 아직 부족한 점을 씁니다. 새 기사에 없는 내용은 지어내지 않습니다.
+- ETF 이유, 금리 이슈, 전 거래일 이유 문장은 새 기사로도 이유를 찾지 못하면 위의 규칙대로 refs를 빈 목록으로 두고 weak를 true로 합니다.
+- 새 기사에 sameEventAs가 있거나 새 기사가 같은 사건 묶음(sameEventArticles)의 기사를 가리키면 그 기사들과 함께 읽어 종합하고, 기사끼리 수치·해석이 다르면 위의 규칙대로 양쪽을 쓰고 단정하지 않습니다.
+- 근거 번호·단정 금지·티커 금지·ETF 이름 금지·구성 종목 이슈 되풀이 금지 같은 위의 규칙은 문장마다 그대로 지킵니다."""
