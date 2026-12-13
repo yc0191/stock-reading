@@ -8,12 +8,15 @@ from datetime import datetime
 from typing import Any, Mapping
 
 from briefing.daily_sentences import DailyDraft
-from briefing.daily_prompts import NO_REASON_STATEMENT, SYSTEM_PROMPT, SYSTEM_PROMPT_POST_CLOSE
+from briefing.daily_prompts import (
+    NO_REASON_STATEMENT, SHARED_SCHEMA_MORNING, SHARED_SCHEMA_POST_CLOSE, SYSTEM_PROMPT, SYSTEM_PROMPT_POST_CLOSE,
+)
 from briefing.daily_sections import KIND_NEWS
 from briefing.daily_output import POINT_ETF, POINT_NOTABLE, DailyOutput, Point, member_repeat_reason, sentence_slots
 from briefing.daily_report import DailyLlmWriter, conclusion, llm_text, llm_user, summary_banned_names
 from briefing.events import EDITION_POST_CLOSE
 from briefing.final_check import BatchFixCall, FinalCheck, MailSentence, Source
+from briefing.llm import LlmClient
 from briefing.job_log import JobLogPort
 from briefing.llm_output import (
     InvalidLlmOutput,
@@ -45,8 +48,8 @@ FIX_ADDENDUM = """
 마지막 검토 뒤 고치기 요청:
 - 입력의 mail은 나가기 직전 메일의 문장 목록(sentences, firstLine은 코드가 쓴 결론 줄)이고, fixes 칸은 검토에서 문제가 나온 문장들(sentenceNo, kind, sentence, refs)과 그 문제(problems)입니다.
 - fixes의 문장마다 그 문장만 problems가 풀리도록 고쳐 씁니다. 다른 문장과 모순되거나 같은 내용을 되풀이하지 않게 하고(함께 고치는 문장끼리도), 결론 줄과 본문에 맞게 씁니다. 먼저 나온 문장이 이유로 쓴 기사를 이유로 썼다는 문제이면 그 기사 대신 다른 자료를 인용하거나 그 문장에 맞는 내용만 남깁니다.
-- 이번에는 위의 출력 형식 대신 다음 JSON 하나만 냅니다. fixes에는 고친 문장마다 한 칸을 fixes 입력의 차례대로 담고, sentenceNo는 그 문장 번호, statement는 고친 문장, refs는 그 문장의 근거 번호입니다.
-{"fixes":[{"sentenceNo":1,"statement":"...","refs":["..."]}]}
+- 이번에는 위의 출력 형식 대신 다음 JSON 하나만 냅니다. fixes에는 고친 문장마다 한 칸을 fixes 입력의 차례대로 담고, sentenceNo는 그 문장 번호, statement는 고친 문장, refs는 그 문장의 근거 번호입니다. insufficientEvidence는 false로 두고 다른 칸은 쓰지 않습니다.
+{"fixes":[{"sentenceNo":1,"statement":"...","refs":["..."]}],"insufficientEvidence":false}
 - 원래 refs가 빈 목록인 문장(요약 줄, 이유를 찾지 못한 문장)은 refs를 빈 목록으로 둡니다. 원래 refs가 있으면 입력에 있는 근거 번호를 하나 이상 넣습니다.
 - 요약 줄(kind가 summary)과 아침 판의 환율·금리 이슈(kind가 fx, rate)·그 밖의 이슈(kind가 other)·전 거래일 한국 증시(kind가 krPrev)에는 ETF 이름이나 종목코드를 쓰지 않습니다. 근거 약함 표시는 바꾸지 않습니다.
 - 자료에 없는 내용을 지어내지 않고, 근거 번호·단정 금지·티커 금지·구성 종목 이슈 되풀이 금지 같은 위의 규칙은 그대로 지킵니다."""
@@ -114,11 +117,12 @@ class DailyFinalCheck:
         return first, draft.draft.text
 
     def batch_fix_call(self, draft: DailyDraft) -> BatchFixCall:
-        # 처음 작성·다시 쓰기와 같은 지시문과 근거 입력을 앞에 두어 그 캐시를 읽고, 고치기 요청은 근거 뒤에 붙인다.
+        # 처음 작성·다시 쓰기와 같은 지시문과 근거 입력을 앞에 두어 그 캐시를 읽고(출력 형식도 같아야 읽는다), 고치기 요청은 근거 뒤에 붙인다.
         i, w = draft.input, self.writer
         system = SYSTEM_PROMPT_POST_CLOSE if i.edition == EDITION_POST_CLOSE else SYSTEM_PROMPT
+        shared = SHARED_SCHEMA_POST_CLOSE if i.edition == EDITION_POST_CLOSE else SHARED_SCHEMA_MORNING
         return BatchFixCall(system, FIX_ADDENDUM, FIX_SCHEMA,
-                            lambda tail: llm_user(i, draft.sections, w.settings, w.core, tail))
+                            lambda tail: llm_user(i, draft.sections, w.settings, w.core, tail), shared)
 
     def parse_fix(self, draft: DailyDraft, sentence: MailSentence, text: str) -> tuple[str, tuple[str, ...]]:
         """고친 문장과 근거 번호. 원래 근거 번호가 있던 문장은 목록 안 번호를 하나 이상, 없던 문장은 빈 목록이어야 한다."""
@@ -169,8 +173,10 @@ class DailyFinalCheck:
         return replace(draft, draft=body)
 
 
-def daily_final_check(writer: DailyLlmWriter | None, job_log: JobLogPort) -> FinalCheck | None:
-    """LLM 작성기가 있을 때만 마지막 검사를 만든다. 검토·고침은 같은 Claude 클라이언트와 시도 횟수 상한을 쓴다."""
+def daily_final_check(writer: DailyLlmWriter | None, job_log: JobLogPort,
+                      review_client: LlmClient | None = None) -> FinalCheck | None:
+    """LLM 작성기가 있을 때만 마지막 검사를 만든다. 고침은 작성기의 Claude 클라이언트를 쓰고, 검토는 review_client가 있으면
+    그것을 쓴다. 시도 횟수 상한은 같다."""
     if writer is None:
         return None
-    return FinalCheck(DailyFinalCheck(writer), writer.client, writer.max_attempts, job_log)
+    return FinalCheck(DailyFinalCheck(writer), writer.client, writer.max_attempts, job_log, review_client)

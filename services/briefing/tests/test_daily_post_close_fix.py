@@ -277,32 +277,46 @@ def raw_article(article_id, title, summary="FAKE 요약입니다."):
             "publisher": "TEST 신문", "url": f"https://example.test/{article_id}"}
 
 
-def run_with_articles(rows, articles, details=None):
+def run_with_articles(rows, articles, details=None, settings=None, truncated=False):
     llm = FakeLlm(post_close_output(tuple(r["symbol"] for r in rows)))
     requests, details = Requests(), details or Details()
-    core = DailyCore(requests, requests.api, DailyLlmWriter(llm), details)
+    core = DailyCore(requests, requests.api, DailyLlmWriter(llm), details, *([settings] if settings else []))
     core.on_collection_ready(tick(POST_CLOSE_JOB, REGULAR_AT), REGULAR_AT)
     core.api.reply(daily_response(etfs=rows, background=POST_CLOSE_BACKGROUND), REGULAR_AT)
-    answer_news(core, requests, REGULAR_AT, articles=articles)
+    answer_news(core, requests, REGULAR_AT, articles=articles, truncated=truncated)
     return llm, details, published(requests)[0].value["payload"]
 
 
-def test_unrelated_articles_never_reach_claude_and_the_count_is_in_the_job_log():
+def _entries_of(sent):
+    import json
+    user = json.loads(sent)
+    # 제목이 비슷한 기사는 같은 사건 묶음(sameEventArticles) 하나로 들어오므로 펼쳐서 센다.
+    return [m for i in user["items"] if i["name"] == "ETF별 기사" for e in i["entries"]
+            for m in e.get("sameEventArticles", [e])]
+
+
+def market(article_id, title, published=None):
+    """뉴스처리기가 시장 전체("*") 태그로 표시한 기사."""
+    return {**raw_article(article_id, title), "marketWide": True, **({"publishedAt": published} if published else {})}
+
+
+def test_only_marked_market_wide_articles_reach_claude_as_market_wide_and_unrelated_ones_are_counted():
     import json
     rows = [info_row("TEST01"), info_row("TEST02")]
     llm, details, _ = run_with_articles(rows, {
-        "TEST01": [raw_article("a-1", "TEST ETF TEST01 거래 동향"), raw_article("a-2", "FAKE 지역 축제 일정 안내")],
+        "TEST01": [raw_article("a-1", "TEST ETF TEST01 거래 동향"), raw_article("a-2", "FAKE 지역 축제 일정 안내"),
+                   market("m-1", "FAKE 환율 급등 기사")],
         "TEST02": [raw_article("a-3", "FAKE 오늘의 시장 흐름", "TEST INDEX TEST02 관련 흐름입니다."),
                    raw_article("a-4", "FAKE 다른 행사 안내")]})
     sent = llm.calls[0][1]
-    for kept in ("TEST ETF TEST01 거래 동향", "FAKE 오늘의 시장 흐름"):
-        assert kept in sent
-    for dropped in ("FAKE 지역 축제 일정 안내", "FAKE 다른 행사 안내"):
-        assert dropped not in sent
+    by_title = {e["title"]: e["etf"] for e in _entries_of(sent)}
+    assert by_title["TEST ETF TEST01 거래 동향"] == ["TEST01"] and by_title["FAKE 오늘의 시장 흐름"] == ["TEST02"]
+    # 시장 전체 표시 기사는 ETF 관련성 거르기를 거치지 않고 "*" 칸으로, 표시 없는 관련 없는 기사는 어디에도 들지 않는다.
+    assert by_title["FAKE 환율 급등 기사"] == ["*"]
+    assert "FAKE 지역 축제 일정 안내" not in sent and "FAKE 다른 행사 안내" not in sent
     records = [e.data["excluded"] for e in details.entries if "excluded" in e.data]
     assert records and all(r["irrelevantArticles"] == 2 for r in records)
     assert json.dumps(records)  # 작업 기록에 쓸 수 있는 값이어야 한다.
-    # 뺀 기사의 제목은 작업 기록에서 확인할 수 있다.
     titles = [e.data["irrelevantArticleTitles"] for e in details.entries if "irrelevantArticleTitles" in e.data]
     assert titles and {t["title"] for t in titles[-1]} == {"FAKE 지역 축제 일정 안내", "FAKE 다른 행사 안내"}
 
@@ -314,6 +328,107 @@ def test_unrelated_articles_do_not_take_one_of_the_five_places():
     llm, _, _ = run_with_articles(rows, {"TEST01": articles})
     sent = llm.calls[0][1]
     assert "TEST ETF TEST01 거래 동향" in sent and "FAKE 관계없는" not in sent
+
+
+def test_market_wide_articles_do_not_take_etf_places_and_are_capped_at_the_market_setting():
+    rows = [info_row("TEST01")]
+    articles = [market(f"x-{n}", f"FAKE 시장 기사 {n}") for n in range(12)]
+    articles += [raw_article(f"a-{n}", f"TEST ETF TEST01 거래 동향 {n}") for n in range(7)]
+    llm, details, _ = run_with_articles(rows, {"TEST01": articles})
+    entries = _entries_of(llm.calls[0][1])
+    # ETF 칸은 etf_max_articles(5)건 그대로, 시장 전체 칸은 market_max_articles까지만이다.
+    assert len([e for e in entries if e["etf"] == ["TEST01"]]) == DailySettings().etf_max_articles
+    assert len([e for e in entries if e["etf"] == ["*"]]) == DailySettings().market_max_articles
+
+
+def test_a_market_wide_article_out_of_range_or_seen_twice_is_handled_before_the_market_group():
+    rows = [info_row("TEST01"), info_row("TEST02")]
+    late = market("x-late", "FAKE 범위 밖 기사", "2026-10-20T17:00:01+09:00")
+    early = market("x-early", "FAKE 범위 이전 기사", "2026-10-19T16:59:59+09:00")
+    same = market("x-same", "FAKE 두 ETF에 온 기사")
+    llm, _, _ = run_with_articles(rows, {"TEST01": [late, early, same], "TEST02": [same]})
+    market_entries = [e for e in _entries_of(llm.calls[0][1]) if e["etf"] == ["*"]]
+    # 판 범위 밖 기사는 시장 전체 칸에도 들지 않고, 두 ETF 응답에 온 같은 기사는 한 번만 든다.
+    assert [e["title"] for e in market_entries] == ["FAKE 두 ETF에 온 기사"]
+
+
+def test_the_market_group_cap_comes_from_the_settings_and_keeps_the_newest():
+    rows = [info_row("TEST01")]
+    articles = [market(f"x-{n}", f"FAKE 기사 {n}", f"2026-10-20T{10 + n:02d}:00:00+09:00") for n in range(4)]
+    llm, _, _ = run_with_articles(rows, {"TEST01": articles}, settings=DailySettings(market_max_articles=2))
+    market_titles = [e["title"] for e in _entries_of(llm.calls[0][1]) if e["etf"] == ["*"]]
+    assert sorted(market_titles) == ["FAKE 기사 2", "FAKE 기사 3"]
+
+
+def test_a_market_wide_article_that_passes_the_etf_relevance_check_stays_in_both_places_once(caplog):
+    import logging
+    rows = [info_row("TEST01")]
+    both = market("b-1", "TEST ETF TEST01 환율 동향")
+    only_market = market("m-1", "FAKE 환율 급등 기사")
+    with caplog.at_level(logging.INFO, logger="briefing.daily_jobs"):
+        llm, details, _ = run_with_articles(rows, {"TEST01": [both, only_market]})
+    entries = _entries_of(llm.calls[0][1])
+    # 관련성 거르기를 통과한 시장 전체 기사는 ETF 칸에도 남고 입력에는 한 번만 실린다(etf 칸에 둘 다).
+    assert {e["title"]: e["etf"] for e in entries} == {"TEST ETF TEST01 환율 동향": ["TEST01", "*"],
+                                                         "FAKE 환율 급등 기사": ["*"]}
+    # 통과하지 못한 시장 전체 기사는 시장 전체 칸에서 쓰이므로 관련 없음으로 세지 않는다.
+    assert "articlesIrrelevant=0" in caplog.text
+
+
+def test_market_group_cut_is_counted_and_a_truncated_response_marks_the_market_group_truncated(caplog):
+    import logging
+    rows = [info_row("TEST01")]
+    articles = [market(f"x-{n}", f"FAKE 기사 {n}", f"2026-10-20T{10 + n:02d}:00:00+09:00") for n in range(4)]
+    with caplog.at_level(logging.INFO, logger="briefing.daily_jobs"):
+        run_with_articles(rows, {"TEST01": articles}, settings=DailySettings(market_max_articles=2))
+    assert "articlesCut=2" in caplog.text and "articlesTruncated=1" in caplog.text
+    caplog.clear()
+    # 응답 truncated는 시장 전체 부분 잘림도 포함해 거의 늘 true라, 요청한 건수에 못 미치면 어느 칸도 잘린 것으로 세지 않는다.
+    with caplog.at_level(logging.INFO, logger="briefing.daily_jobs"):
+        run_with_articles(rows, {"TEST01": articles[:1]}, truncated=True)
+    assert "articlesCut=0" in caplog.text and "articlesTruncated=0" in caplog.text
+
+
+def test_the_market_group_is_truncated_when_the_response_holds_as_many_market_articles_as_requested(caplog):
+    import logging
+    rows = [info_row("TEST01")]
+    articles = [market(f"x-{n}", f"FAKE 기사 {n}", f"2026-10-20T{10 + n:02d}:00:00+09:00") for n in range(2)]
+    with caplog.at_level(logging.INFO, logger="briefing.daily_jobs"):
+        run_with_articles(rows, {"TEST01": articles}, settings=DailySettings(market_max_articles=2))
+    # 자르지 않았어도 요청한 건수가 다 찼으면 더 있었을 수 있어 시장 전체 칸만 잘림이다(ETF 칸은 기사가 없다).
+    assert "articlesCut=0" in caplog.text and "articlesTruncated=1" in caplog.text
+
+
+def test_the_etf_group_is_truncated_only_when_its_own_part_of_the_response_is_full(caplog):
+    import logging
+    rows = [info_row("TEST01")]
+    own = [raw_article(f"a-{n}", f"TEST ETF TEST01 거래 동향 {n}") for n in range(3)]
+    settings = DailySettings(etf_request_articles=3, etf_max_articles=5)
+    with caplog.at_level(logging.INFO, logger="briefing.daily_jobs"):
+        run_with_articles(rows, {"TEST01": own}, settings=settings)
+    # ETF 쪽 기사가 요청한 건수만큼 왔으면 응답 truncated와 상관없이 잘림이다.
+    assert "articlesTruncated=1" in caplog.text
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="briefing.daily_jobs"):
+        run_with_articles(rows, {"TEST01": own[:2]}, settings=settings, truncated=True)
+    # 못 미치면 응답 truncated가 true여도 잘림이 아니다(시장 전체 부분 잘림일 수 있다).
+    assert "articlesTruncated=0" in caplog.text
+    caplog.clear()
+    # 시장 전체 표시 기사는 ETF 쪽 건수에 세지 않는다.
+    with caplog.at_level(logging.INFO, logger="briefing.daily_jobs"):
+        run_with_articles(rows, {"TEST01": own[:2] + [market("x-1", "FAKE 기사")]}, settings=settings)
+    assert "articlesTruncated=0" in caplog.text
+
+
+def test_an_article_without_the_market_wide_field_is_treated_as_not_market_wide():
+    from briefing.sources import parse_articles
+    plain = raw_article("a-1", "FAKE 기사")
+    [off, on] = parse_articles([plain, {**plain, "articleId": "a-2", "marketWide": True}])
+    assert (off.market_wide, on.market_wide) == (False, True)
+
+
+def test_the_post_close_prompt_lets_market_wide_articles_back_only_the_market_cells():
+    assert '["*"]' in SYSTEM_PROMPT_POST_CLOSE and "시장 전체 칸에만 인용" in SYSTEM_PROMPT_POST_CLOSE
 
 
 def test_an_etf_without_info_keeps_its_articles():
@@ -362,14 +477,6 @@ def test_the_issue_cells_sit_between_the_notables_and_the_etf_lines_in_both_form
         assert FX_SENTENCE in body and RATE_SENTENCE in body and "[출처 1]" in body
 
 
-def test_an_issue_cell_is_written_even_without_claude_text_and_the_rate_cell_says_it_has_no_data():
-    payload = run_post_close(regular_rows(), FakeLlm(post_close_output()), REGULAR_AT, POST_CLOSE_BACKGROUND)
-    # Claude가 칸을 내지 않은 판도 두 칸은 늘 있다.
-    for body in (payload["text"], payload["html"]):
-        assert "환율 이슈" in body and "금리 이슈" in body
-    assert "금리 이슈:\n  - 자료 없음" in payload["text"]
-
-
 def test_the_issue_cells_are_in_a_rule_based_edition_and_the_one_made_before_the_open():
     rule = run_post_close(regular_rows(), FakeLlm(*[LlmCallError("down")] * 3), REGULAR_AT, POST_CLOSE_BACKGROUND)
     pre = run_post_close([day_row("TEST01", "0.00")], FakeLlm())
@@ -393,8 +500,14 @@ def test_issue_sentences_are_parsed_with_their_kind_and_refs():
     assert all(p.kind == "etf" for p in output.points)
 
 
-def test_an_output_without_the_issue_cells_is_still_accepted():
-    assert parse(two_etf_output()).issues == ()
+@pytest.mark.parametrize("missing", [("fxIssue",), ("rateIssue",), ("fxIssue", "rateIssue")])
+def test_an_output_that_leaves_out_an_issue_cell_is_rejected(missing):
+    # 공통 출력 형식은 이 칸을 필수로 두지 않으므로 파서가 거부해 다시 받는다.
+    data = json.loads(two_etf_output())
+    for key in missing:
+        del data[key]
+    with pytest.raises(InvalidDailyOutput, match=missing[0]):
+        parse(json.dumps(data, ensure_ascii=False))
 
 
 @pytest.mark.parametrize("bad", [
@@ -476,7 +589,7 @@ def test_a_single_zero_percent_etf_with_a_bar_in_the_five_pm_edition_is_a_regula
 
 # ---- 다시 쓴 뒤의 근거 번호 ----
 
-def test_the_issue_refs_stay_in_the_published_evidence_after_a_sentence_is_rewritten():
+def test_the_issue_refs_stay_in_the_published_evidence_after_a_sentence_is_rewritten(monkeypatch):
     from test_weak_research_daily import DailyFlow, DailyLlm, daily_output, in_range, point
     from test_weak_research_move import SHORTFALL
     from test_research import QUERIES, queries
@@ -492,8 +605,10 @@ def test_the_issue_refs_stay_in_the_published_evidence_after_a_sentence_is_rewri
 
     flow.report_llm._post_close = with_fx_issue
     rewritten = []
-    real_rewrite = flow.core.rewrite_point
-    flow.core.rewrite_point = lambda *a, **k: rewritten.append(real_rewrite(*a, **k)) or rewritten[-1]
+    from briefing.daily_rewrite import DailyRewriter
+    real_rewrite = DailyRewriter.rewrite_point
+    monkeypatch.setattr(DailyRewriter, "rewrite_point",
+                        lambda self, *a, **k: rewritten.append(real_rewrite(self, *a, **k)) or rewritten[-1])
     flow.report_llm.outputs = [
         daily_output(point("지수가 오른 가운데 자료가 있습니다.", flow.ref),
                      point("업종 소식이 영향을 줬을 수 있습니다.", flow.ref, SHORTFALL)),

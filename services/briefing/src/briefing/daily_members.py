@@ -22,6 +22,7 @@ from briefing.daily_sections import (
 )
 from briefing.daily_output import POINT_NOTABLE, DailyOutput, Point
 from briefing.daily_review import ReviewInput
+from briefing.evidence import MARKET_WIDE
 from briefing.llm_output import ticker_pattern
 from briefing.sources import US_MARKET, EtfMember
 from briefing.config import DEFAULT_DAILY_SETTINGS, DailySettings
@@ -68,7 +69,7 @@ def member_input(full: DailyInput, member: MemberPortfolio) -> DailyInput:
         prev_moves=prev_moves,
         close_rates=None if full.close_rates is None else tuple(r for r in full.close_rates if r.ticker in tickers),
         filings=None if full.filings is None else tuple(f for f in full.filings if tickers.intersection(f.tickers)),
-        etf_articles=None if full.etf_articles is None else tuple(g for g in full.etf_articles if g.symbol in mine),
+        etf_articles=None if full.etf_articles is None else tuple(g for g in full.etf_articles if g.symbol in mine or g.symbol == MARKET_WIDE),
         member_issues=tuple(i for i in full.member_issues if i.etf in mine),
         notables=tuple(n for n in full.notables if all(s in mine for s in n.symbols)),
         review=review,

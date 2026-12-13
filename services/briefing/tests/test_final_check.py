@@ -185,6 +185,13 @@ def run(draft, *outputs):
     return result, llm, log
 
 
+def test_review_uses_the_review_client_and_fixes_keep_the_main_client():
+    main, small, log = Llm(fix("고친 문장", "a2")), Llm(review(2), review()), FakeJobLog()
+    FinalCheck(Adapter(), main, 3, log, small).run(REWRITTEN, NOW)
+    assert len(small.calls) == 2 and small.calls[0][0] == REVIEW_SYSTEM_PROMPT
+    assert [c[1] for c in main.calls] == ["고치기 덧붙임"]
+
+
 def chosen(log):
     (entry,) = [e for e in log.of_type(EntryType.FINAL_CHECK) if e.reason == "body-chosen"]
     return entry.data

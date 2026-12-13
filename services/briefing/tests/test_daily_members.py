@@ -68,6 +68,13 @@ def full_input(**extra):
     return DailyInput(**values)
 
 
+def test_member_input_keeps_the_market_wide_articles_every_member_shares():
+    full = full_input(etf_articles=(EtfArticles("TEST01", (), True), EtfArticles("TEST02", (), True),
+                                    EtfArticles("*", (), True)))
+    mine = member_input(full, member(1, held=("TEST01",)))
+    assert [g.symbol for g in mine.etf_articles] == ["TEST01", "*"]
+
+
 def test_member_input_keeps_only_the_members_etfs_and_the_us_data_tied_to_them_and_sets_their_relation():
     mine = member_input(full_input(), member(1, held=("TEST01",), watched=("TEST03",)))
     assert [(e.symbol, e.relation) for e in mine.etfs] == [("TEST01", "HELD"), ("TEST03", "WATCH")]

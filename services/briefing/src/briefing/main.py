@@ -40,7 +40,7 @@ from briefing.job_log import REASON_RESULT_ERROR, EntryType, JobLogEntry, JobLog
 from briefing.job_log_store import PostgresJobLog, psycopg_connector
 from briefing.job_step import StepRecordingLlm, job_scope
 from briefing.jobs import BriefingCore
-from briefing.llm import AnthropicClient
+from briefing.llm import AnthropicClient, LlmClient, build_review_client
 from briefing.member_store import PostgresMemberStore
 from briefing.move_group import MoveGrouper
 from briefing.move_merge import MarketOpenDrop
@@ -181,8 +181,10 @@ class BriefingRunner:
                  status_store: StatusStore | None = None,
                  member_store: MemberPort | None = None,
                  api_factory: Callable[[], QueryRunner] | None = None,
-                 cleanup: DailyCleanup | None = None) -> None:
+                 cleanup: DailyCleanup | None = None,
+                 review_client: LlmClient | None = None) -> None:
         self.bootstrap = bootstrap
+        self.review_client = review_client
         self.cleanup = cleanup
         self.writer = writer
         self.job_log = job_log
@@ -260,7 +262,7 @@ class BriefingRunner:
         # 급변동과 데일리 판이 문장 단위 재검색 흐름 하나를 함께 쓴다.
         self.sentences = SentenceResearch(self.query_writer, publisher, self.api, self.job_log, self.settings)
         # LLM 본문은 발행 직전에 마지막 검사(코드 검사, 필요하면 LLM 검토와 고침)를 거친다.
-        self.research = ResearchReportStage(stage, self.sentences, move_final_check(self.writer, self.job_log))
+        self.research = ResearchReportStage(stage, self.sentences, move_final_check(self.writer, self.job_log, self.review_client))
         self.core = BriefingCore(publisher, self.api, self.research, self.settings, self.job_log)
         # 같은 종목의 급변동은 모아서 작업 하나로 넘긴다.
         self.grouper = MoveGrouper(self.core.on_move, self.job_log, self.settings)
@@ -268,7 +270,7 @@ class BriefingRunner:
         self.open_drop = MarketOpenDrop(self.job_log, self.daily_settings)
         self.daily = DailyCore(publisher, self.api, self.daily_writer, self.job_log, self.daily_settings,
                                sentences=self.sentences, status=self.status_store, members=self.member_store,
-                               final=daily_final_check(self.daily_writer, self.job_log))
+                               final=daily_final_check(self.daily_writer, self.job_log, self.review_client))
         self._consumer = self._consumer_factory({
             "bootstrap.servers": self.bootstrap,
             "group.id": "briefing",
@@ -483,6 +485,7 @@ def build_runner(env: Mapping[str, str]) -> BriefingRunner:
                           daily_writer=build_daily_writer(env, llm, core=settings),
                           daily_settings=daily_settings,
                           query_writer=build_query_writer(env, llm),
+                          review_client=build_review_client(env, llm),
                           status_store=PostgresStatusStore(connect), member_store=PostgresMemberStore(connect),
                           api_factory=lambda: HttpQueries(base_urls(env), store, clock),
                           cleanup=DailyCleanup(PostgresRetention(connect)))

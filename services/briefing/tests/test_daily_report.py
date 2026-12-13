@@ -76,7 +76,7 @@ def morning_reply(points, symbols=("TEST01",)):
     etfs = [{"symbol": s, "direction": "상승", "reason": "미국 지수가 영향을 줄 수 있습니다.", "refs": ["B1"],
              "weak": False, "shortfall": ""} for s in symbols]
     issue = {"statement": "환율이 영향을 줄 수 있습니다.", "refs": ["B2"], "weak": False, "shortfall": ""}
-    return json.dumps({"points": points, "etfs": etfs, "fxIssue": issue,
+    return json.dumps({"points": points, "etfs": etfs, "fxIssue": issue, "krPrevIssue": {**issue, "statement": "이유를 찾지 못했습니다.", "refs": [], "weak": True, "shortfall": "자료 필요"},
                        "rateIssue": {**issue, "statement": "금리 기사가 없습니다.", "refs": [], "weak": True,
                                      "shortfall": "금리 기사가 필요합니다."},
                        "insufficientEvidence": False}, ensure_ascii=False)

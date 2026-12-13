@@ -1,0 +1,72 @@
+# #127 데일리 판 LLM 호출·캐시 낭비 줄이기, 시도 1. 지표와 통과값은 이슈의 "시도 1 · 판정 기준" 댓글을 옮긴 것이다.
+# 비용은 작업 기록(job_log)에 LLM 호출마다 남는 사용량 {cacheWrite, cacheRead, input, output}을 입력 토큰으로 환산해 더한 값이다
+# (캐시 쓰기 1.25, 캐시 읽기 0.1, 입력 1, 출력 5). 끝내 실패한 단계 줄(step-failed)은 앞 거부 줄의 사용량을 되풀이하므로 뺀다.
+# 기준선은 조치 전 12-01~12-11 장날 9일의 판 하나 평균이다: 아침 판 988,743, 마감 후 판 739,502.
+# 통과선 0.7은 기준선 9일 중 하루씩만 밑돈 값이라, 우연히 2일 연속 밑돌기는 어렵다.
+# 확인기는 마감 후 판 시작 알림 때 돌아 그날 아침 판(09:10)은 이미 끝나 있다. 그래서 아침 판은 오늘을, 마감 후 판은 앞 장날을 잰다.
+# 마감 후 판은 앞 장날 확인기 장부(ops.check_run)의 운영 버전이 오늘 버전과 같을 때만 잰다. 다르면 그 사이 배포가 있었던 것이라 비워 판정 보류한다.
+# 판이 실패했거나 LLM 없이 규칙 글로 나갔으면 비용이 작게 나와도 조치 덕이 아니므로 비워 판정 보류한다.
+issue: 127
+attempt: 1
+fix_commit: "2ff075d"
+days: 2
+metrics:
+  - key: morning_cost_ratio
+    # 오늘 아침 판 LLM 비용 ÷ 기준선 아침 판 평균(988,743).
+    sql: >-
+      WITH day AS (SELECT (now() AT TIME ZONE 'Asia/Seoul')::date::timestamp AT TIME ZONE 'Asia/Seoul' AS start),
+      job AS (SELECT job_id, status, generated_by FROM briefing.job_run, day
+        WHERE job_kind = 'morning' AND started_at >= day.start ORDER BY started_at DESC LIMIT 1),
+      u AS (SELECT m[1]::numeric * 1.25 + m[2]::numeric * 0.1 + m[3]::numeric + m[4]::numeric * 5 AS cost
+        FROM briefing.job_log l JOIN job ON l.job_id = job.job_id,
+        regexp_matches(l.data::text, '"cacheWrite": ?(\d+), ?"cacheRead": ?(\d+), ?"input": ?(\d+), ?"output": ?(\d+)', 'g') AS m
+        WHERE l.entry_type <> 'step-failed')
+      SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM job WHERE status = 'succeeded' AND generated_by = 'llm') THEN NULL
+        ELSE round(coalesce((SELECT sum(cost) FROM u), 0) / 988743, 4) END
+    pass: "< 0.7"
+  - key: post_close_cost_ratio
+    # 앞 장날 마감 후 판 LLM 비용 ÷ 기준선 마감 후 판 평균(739,502).
+    sql: >-
+      WITH prev AS (SELECT day, deploy_version FROM ops.check_run
+        WHERE day < (now() AT TIME ZONE 'Asia/Seoul')::date AND edition = 'post-close' AND market_status = 'collected'
+        ORDER BY day DESC, started_at DESC LIMIT 1),
+      win AS (SELECT prev.day::timestamp AT TIME ZONE 'Asia/Seoul' AS start, (prev.day + 1)::timestamp AT TIME ZONE 'Asia/Seoul' AS stop
+        FROM prev WHERE prev.deploy_version = current_setting('ops_checker.deploy_version')),
+      job AS (SELECT job_id, status, generated_by FROM briefing.job_run, win
+        WHERE job_kind = 'post-close' AND started_at >= win.start AND started_at < win.stop ORDER BY started_at DESC LIMIT 1),
+      u AS (SELECT m[1]::numeric * 1.25 + m[2]::numeric * 0.1 + m[3]::numeric + m[4]::numeric * 5 AS cost
+        FROM briefing.job_log l JOIN job ON l.job_id = job.job_id,
+        regexp_matches(l.data::text, '"cacheWrite": ?(\d+), ?"cacheRead": ?(\d+), ?"input": ?(\d+), ?"output": ?(\d+)', 'g') AS m
+        WHERE l.entry_type <> 'step-failed')
+      SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM job WHERE status = 'succeeded' AND generated_by = 'llm') THEN NULL
+        ELSE round(coalesce((SELECT sum(cost) FROM u), 0) / 739502, 4) END
+    pass: "< 0.7"
+  - key: morning_cite_reject_ratio
+    # 오늘 아침 판 본문 쓰기(stage llm) 시도 중 근거 번호 규칙(번호 없음, 준 목록 밖 번호)으로 거부된 시도의 비율.
+    # 기준선 9일은 하루 최대 1/13. 통과선 0.2는 시도가 6번 이상인 날 한 번 거부까지 허용한다.
+    sql: >-
+      WITH day AS (SELECT (now() AT TIME ZONE 'Asia/Seoul')::date::timestamp AT TIME ZONE 'Asia/Seoul' AS start),
+      job AS (SELECT job_id FROM briefing.job_run, day
+        WHERE job_kind = 'morning' AND started_at >= day.start AND status = 'succeeded' AND generated_by = 'llm'
+        ORDER BY started_at DESC LIMIT 1),
+      att AS (SELECT l.entry_type, l.data -> 'llm' ->> 'rejectReason' AS why FROM briefing.job_log l JOIN job ON l.job_id = job.job_id
+        WHERE l.stage = 'llm' AND l.entry_type IN ('report-written', 'llm-rejected'))
+      SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM att) THEN NULL
+        ELSE (SELECT count(*) FROM att WHERE entry_type = 'llm-rejected' AND why ~ 'cites no |that were not given')::numeric
+          / (SELECT count(*) FROM att) END
+    pass: "< 0.2"
+  - key: morning_final_check_failed
+    # 오늘 아침 판이 낸 본문(마지막 검사가 고른 본문)이 코드 검사를 통과하지 못했으면 1, 통과했으면 0. 기준선 9일은 모두 통과.
+    sql: >-
+      WITH day AS (SELECT (now() AT TIME ZONE 'Asia/Seoul')::date::timestamp AT TIME ZONE 'Asia/Seoul' AS start),
+      job AS (SELECT job_id FROM briefing.job_run, day
+        WHERE job_kind = 'morning' AND started_at >= day.start AND status = 'succeeded' AND generated_by = 'llm'
+        ORDER BY started_at DESC LIMIT 1),
+      chosen AS (SELECT l.job_id, CASE WHEN l.data ->> 'chosen' = 'after-fix' THEN 2 ELSE 1 END AS round
+        FROM briefing.job_log l JOIN job ON l.job_id = job.job_id
+        WHERE l.entry_type = 'final-check' AND l.reason = 'body-chosen' ORDER BY l.id DESC LIMIT 1),
+      checked AS (SELECT (l.data ->> 'passed')::boolean AS passed FROM briefing.job_log l JOIN chosen
+        ON l.job_id = chosen.job_id AND l.round = chosen.round
+        WHERE l.entry_type = 'final-check' AND l.reason = 'code-checked' ORDER BY l.id DESC LIMIT 1)
+      SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM checked) THEN NULL WHEN (SELECT passed FROM checked) THEN 0 ELSE 1 END
+    pass: "== 0"

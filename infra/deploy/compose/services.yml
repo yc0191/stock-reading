@@ -189,6 +189,9 @@ services:
       # 수집기와 같은 값. 브리핑이 이 값으로 09:00~09:10 급변동 합침을 켠다.
       COLLECTOR_DAILY_BRIEFING_ENABLED: ${COLLECTOR_DAILY_BRIEFING_ENABLED:-false}
       BRIEFING_LLM_MODEL: ${BRIEFING_LLM_MODEL:-claude-sonnet-5-5}
+      # 비우면 본문 쓰기와 같은 모델. 검색어 만들기·마지막 검토만 작은 모델로 돌릴 때 채운다.
+      BRIEFING_LLM_QUERY_MODEL: ${BRIEFING_LLM_QUERY_MODEL:-}
+      BRIEFING_LLM_REVIEW_MODEL: ${BRIEFING_LLM_REVIEW_MODEL:-}
       # 시세처리기·뉴스처리기 내부 조회 API 주소. 같은 Compose 네트워크 안의 서비스 이름과 각 서비스의 server.port 다.
       MARKET_API_URL: http://market:8091
       NEWS_API_URL: http://news:8092

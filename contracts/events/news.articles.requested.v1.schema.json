@@ -22,6 +22,7 @@
         "since": { "type": "string", "format": "date-time", "description": "조회 하한. since <= publishedAt." },
         "until": { "type": "string", "format": "date-time", "description": "조회 상한. publishedAt <= until." },
         "maxArticles": { "type": "integer", "minimum": 1, "description": "응답에 담을 최대 건수. 최신순으로 자른다." },
+        "marketWideMaxArticles": { "type": "integer", "minimum": 0, "description": "있으면 시장 전체(\"*\") 기사를 종목 기사와 섞지 않고 따로 센다. 응답 articles는 먼저 그 종목 태그 기사·구성 종목 기사(시장 전체 기사 제외)를 기존 규칙대로 maxArticles까지 담고, 그 뒤에 시장 전체 기사를 발행 시각 최신순으로 이 건수까지 붙인다(그 기사들은 marketWide=true). truncated는 둘 중 하나라도 잘렸으면 true. 없으면 지금처럼 시장 전체 기사를 종목 기사에 섞어 maxArticles까지 담는다. 선택." },
         "researchJobId": { "type": "string", "format": "uuid", "description": "있으면 이 jobId의 재검색에서 찾은 기사만 돌려주고(앞선 재검색이 먼저 찾은 기사도 이 재검색이 다시 찾았으면 포함) symbol 조건은 보지 않는다(symbol은 메시지 키와 응답 짝짓기에만 쓴다). 기간·건수 규칙은 같다. 선택." }
       }
     }

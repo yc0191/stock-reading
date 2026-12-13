@@ -16,6 +16,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Mapping, Protocol
 
+from briefing.article_groups import ArticleRow, same_event_groups
 from briefing.config import DEFAULT_SETTINGS, CoreSettings
 from briefing.final_check import FinalCheck
 from briefing.job_log import DiscardJobLog, JobKind, JobLogPort
@@ -86,6 +87,42 @@ class SentenceAdapter(Protocol):
 
     def publish(self, draft: Any, now: datetime, research_count: int) -> None: ...
 
+    def research_article_limit(self) -> int | None:
+        """재검색 한 번의 기사 중 다시 쓰기 입력에 붙일 최대 건수. None이면 겹침을 빼지도 자르지도 않고 모두 붙인다."""
+
+    def batches_rewrites(self) -> bool:
+        """True이면 같은 라운드의 약한 문장 다시 쓰기를 모아 rewrite_batch로 한 번에 한다. 보고서 전체 다시 쓰기는 따로다."""
+
+    def rewrite_batch(self, draft: Any, items: tuple["RewriteItem", ...], research_articles: tuple[Article, ...],
+                      now: datetime) -> tuple[Any, frozenset[int]]:
+        """items의 문장들을 한 번에 다시 쓴 새 draft와 다시 쓰기에 성공한 문장 번호. batches_rewrites가 True인 어댑터만 구현한다."""
+
+
+@dataclass(frozen=True)
+class RewriteItem:
+    """묶어 다시 쓸 문장 하나. articles는 그 문장의 재검색에서 새로 받은(겹침을 뺀) 기사다."""
+
+    sentence_no: int
+    round: int
+    articles: tuple[Article, ...]
+    target: ResearchTarget
+
+
+def _drop_same_event(articles: tuple[Article, ...], settings: CoreSettings,
+                     attached: tuple[Article, ...] = ()) -> tuple[list[Article], list[Article]]:
+    """같은 사건으로 겹치는 뒤 기사를 뺀다. 묶음마다 찾은 순서가 가장 앞인 기사를 남긴다(발행 시각이 가장 이른 기사가 아니다).
+
+    attached는 이미 다시 쓰기 입력에 붙인 기사다. 문장이 그 기사를 인용했을 수 있어 빼지 않고, 같은 사건인 새 기사만 뺀다.
+    """
+    rows = [ArticleRow({}, a.title, a.published_at) for a in (*attached, *articles)]
+    offset = len(attached)
+    keep: set[int] = set()
+    for g in same_event_groups(rows, settings):
+        fresh = [n - offset for n in g if n >= offset]
+        if fresh and len(fresh) == len(g):
+            keep.add(min(fresh))
+    return ([a for n, a in enumerate(articles) if n in keep], [a for n, a in enumerate(articles) if n not in keep])
+
 
 def _query_key(query: str) -> str:
     """같은 검색어인지 볼 때 띄어쓰기 차이는 무시한다."""
@@ -118,6 +155,8 @@ class _Run:
     research_articles: list[Article] = field(default_factory=list)
     # 이 작업에서 이미 검색한 검색어. 같은 검색어로 다시 찾으면 새 기사 없이 하루 호출 수만 쓴다.
     used_queries: set[str] = field(default_factory=set)
+    # 묶어 다시 쓰는 어댑터에서, 기사는 도착했지만 같은 라운드의 다른 재검색이 끝나기를 기다리는 문장
+    pending: list[RewriteItem] = field(default_factory=list)
 
 
 @dataclass
@@ -209,25 +248,42 @@ class SentenceResearch:
         if now >= run.deadline:
             self._expire(run, now)
             return
-        no = target.sentence_no
         if result is not None:
-            self._rewrite(run, target, result, now)
+            fresh = self._select(run, target, result, now)
+            if fresh and run.adapter.batches_rewrites() and target.sentence_no != WHOLE_REPORT:
+                run.pending.append(RewriteItem(target.sentence_no, target.round, fresh, target))
+            elif fresh:
+                self._rewrite(run, target, fresh, now)
+        self._flush(run, now)
         self._finish_if_idle(run, now)
 
-    def _rewrite(self, run: _Run, target: ResearchTarget, result: ResearchArticles, now: datetime) -> None:
-        no = target.sentence_no
+    def _select(self, run: _Run, target: ResearchTarget, result: ResearchArticles,
+                now: datetime) -> tuple[Article, ...]:
+        """받은 기사 중 이 문장의 다시 쓰기에 쓸 기사. 쓸 기사와 뺀 기사(이유 포함)를 작업 기록에 남긴다."""
         fresh = tuple(a for a in result.articles if a.article_id not in run.used_ids)
         used_elsewhere = [a for a in result.articles if a.article_id in run.used_ids]
-        # 쓸 기사와, 다른 문장이 이미 써서 뺀 기사를 이유와 함께 남긴다.
+        dropped = [{**article_entry(a), "reason": "used_by_other_sentence"} for a in used_elsewhere]
+        limit = run.adapter.research_article_limit()
+        if limit is not None:
+            # 다시 쓰기 입력에서만 뺀다. 받은 기사는 뉴스처리기에 원문 그대로 저장되어 있다.
+            # 이 재검색 안의 겹침뿐 아니라 이미 붙인 다른 문장의 재검색 기사와 겹치는 것도 뺀다.
+            kept, same_event = _drop_same_event(fresh, self.settings, tuple(run.research_articles))
+            dropped += [{**article_entry(a), "reason": "same_event"} for a in same_event]
+            dropped += [{**article_entry(a), "reason": "over_limit"} for a in kept[limit:]]
+            fresh = tuple(kept[:limit])
+        # 쓸 기사와, 뺀 기사를 이유와 함께 남긴다.
         self.job_log.record(research_entry(
             target, ResearchStep.SELECT, ResearchReason.ARTICLES_SELECTED, now, 1,
-            extra={"used": [article_entry(a) for a in fresh],
-                   "dropped": [{**article_entry(a), "reason": "used_by_other_sentence"} for a in used_elsewhere]}))
+            extra={"used": [article_entry(a) for a in fresh], "dropped": dropped}))
         if not fresh:
             self.job_log.record(research_entry(target, ResearchStep.SELECT, ResearchReason.ALL_USED_BY_OTHERS, now, 1))
-            return
+            return ()
         run.used_ids.update(a.article_id for a in fresh)
         run.research_articles.extend(fresh)
+        return fresh
+
+    def _rewrite(self, run: _Run, target: ResearchTarget, fresh: tuple[Article, ...], now: datetime) -> None:
+        no = target.sentence_no
         adapter, before = run.adapter, run.adapter.sentence_text(run.draft, no)
         if no == WHOLE_REPORT:
             rewritten = adapter.rewrite_whole(run.draft, target.round, fresh, tuple(run.research_articles), now)
@@ -255,6 +311,33 @@ class SentenceResearch:
         if again is not None:
             log.info("research job=%s sentence %d is still weak after the rewrite", run.job_id, no)
             self._search(run, again, now)
+
+    def _flush(self, run: _Run, now: datetime) -> None:
+        """같은 라운드의 재검색이 모두 도착했으면 기다리던 문장들을 LLM 호출 한 번으로 다시 쓴다.
+
+        문장마다 결과를 따로 기록하고, 다시 써도 약한 문장은 이어서 찾는다. 한 문장만 거부돼도 나머지 문장은 그대로 반영된다.
+        """
+        if run.inflight or not run.pending:
+            return
+        items, run.pending = tuple(run.pending), []
+        adapter = run.adapter
+        before = {i.sentence_no: adapter.sentence_text(run.draft, i.sentence_no) for i in items}
+        rewritten, done = adapter.rewrite_batch(run.draft, items, tuple(run.research_articles), now)
+        run.draft = rewritten
+        for item in items:
+            if item.sentence_no not in done:
+                self.job_log.record(research_entry(item.target, ResearchStep.REWRITE, ResearchReason.REWRITE_FAILED, now, 1))
+                continue
+            entry = research_entry(item.target, ResearchStep.REWRITE, ResearchReason.REWRITTEN, now, 1,
+                                   extra={"articleRefs": [a.article_id for a in item.articles]})
+            self.job_log.record(replace(entry, before=before[item.sentence_no],
+                                        after=adapter.sentence_text(rewritten, item.sentence_no)))
+        weak = {w.no: w for w in adapter.weak_sentences(rewritten)}
+        for item in items:
+            again = weak.get(item.sentence_no) if item.sentence_no in done else None
+            if again is not None:
+                log.info("research job=%s sentence %d is still weak after the rewrite", run.job_id, item.sentence_no)
+                self._search(run, again, now)
 
     # ---- 시간 ----
 
@@ -285,6 +368,8 @@ class SentenceResearch:
             round_no = run.sentences[no].rounds
             self._note(run, no, round_no, ResearchStep.LIMIT, ResearchReason.TIME_LIMIT, now)
         run.inflight.clear()
+        # 이미 기사를 받은 문장은 버리지 않고 다시 쓴다(찾는 중이던 문장만 포기한다).
+        self._flush(run, now)
         self._finish(run, now)
 
     # ---- 끝 ----
@@ -407,6 +492,12 @@ class MoveSentences:
 
     def publish(self, draft: MoveDraft, now: datetime, research_count: int) -> None:
         self.stage.publish(draft.input, checked_report(self.final, draft, now), research_count)
+
+    def research_article_limit(self) -> int | None:
+        return None
+
+    def batches_rewrites(self) -> bool:
+        return False
 
 
 @dataclass

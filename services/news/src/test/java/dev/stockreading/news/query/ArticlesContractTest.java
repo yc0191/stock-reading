@@ -73,7 +73,7 @@ class ArticlesContractTest {
     @Test
     void answerPayloadMatchesTheResponseContractWithAndWithoutArticles() throws IOException {
         ArticlesPayload.Article article = new ArticlesPayload.Article("a".repeat(64), "테스트 기사 제목", "",
-                "2026-10-20T16:02:00+09:00", "news.example.com", "https://news.example.com/articles/12345");
+                "2026-10-20T16:02:00+09:00", "news.example.com", "https://news.example.com/articles/12345", true);
         String one = serialize(new ArticlesPayload(JOB_ID, 3, "TEST01", List.of(article), false));
         String none = serialize(new ArticlesPayload(JOB_ID, 1, "TEST01", List.of(), false));
 
@@ -81,6 +81,7 @@ class ArticlesContractTest {
         assertThat(ContractSchemas.validate("news.articles.responded.v1.schema.json", none)).isEmpty();
         assertThat(mapper.readTree(one).get("payload").get("articles").get(0).get("articleId").asString())
                 .isEqualTo("a".repeat(64));
+        assertThat(mapper.readTree(one).get("payload").get("articles").get(0).get("marketWide").asBoolean()).isTrue();
     }
 
     // 응답 본문을 옛 응답 이벤트 봉투에 담아 계약 스키마로 검사한다.

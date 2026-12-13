@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import Any, Mapping
 
 from briefing.final_check import FinalCheck, FixCall, MailSentence, Source
+from briefing.llm import LlmClient
 from briefing.job_log import JobLogPort
 from briefing.move_evidence import KIND_ARTICLE, build_llm_input, evidence_catalog, move_headline
 from briefing.move_prompts import OUTPUT_SCHEMA, system_prompt
@@ -78,8 +79,10 @@ class MoveFinalCheck:
         return replace(draft, report=llm_report(draft.input, LlmOutput(tuple(causes), False), self.writer.settings))
 
 
-def move_final_check(writer: ReportWriter, job_log: JobLogPort) -> FinalCheck | None:
-    """LLM 작성기일 때만 마지막 검사를 만든다. 검토·고침은 같은 Claude 클라이언트와 시도 횟수 상한을 쓴다."""
+def move_final_check(writer: ReportWriter, job_log: JobLogPort,
+                     review_client: LlmClient | None = None) -> FinalCheck | None:
+    """LLM 작성기일 때만 마지막 검사를 만든다. 고침은 작성기의 Claude 클라이언트를 쓰고, 검토는 review_client가 있으면
+    그것을 쓴다. 시도 횟수 상한은 같다."""
     if not isinstance(writer, LlmWriter):
         return None
-    return FinalCheck(MoveFinalCheck(writer), writer.client, writer.max_attempts, job_log)
+    return FinalCheck(MoveFinalCheck(writer), writer.client, writer.max_attempts, job_log, review_client)
