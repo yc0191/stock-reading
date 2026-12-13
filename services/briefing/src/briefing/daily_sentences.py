@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any
 from briefing.daily_inputs import moves_with_market
 from briefing.daily_sections import Section, DailyInput, RELATION_HELD
 from briefing.daily_report import build_llm_input
-from briefing.daily_output import POINT_ETF, POINT_NOTABLE, sentence_slots, slot_point
+from briefing.daily_output import POINT_ETF, POINT_NOTABLE, POINT_OUTLOOK, sentence_slots, slot_point
 from briefing.job_log import JobKind
 from briefing.evidence import MARKET_WIDE
 from briefing.research import ResearchTarget
@@ -48,11 +48,11 @@ class DailySentences:
         return self.core.settings.max_research_requests
 
     def weak_sentences(self, draft: DailyDraft) -> tuple[WeakSentence, ...]:
-        """다시 찾을 약한 문장(밤사이 이슈, ETF 이유, 환율·금리 칸, 아침 판 ETF별 예상)을 찾을 차례로 돌려준다.
+        """다시 찾을 약한 문장(밤사이 이슈, ETF 이유, 환율·금리·전 거래일 칸)을 찾을 차례로 돌려준다.
 
         차례는 보유 ETF → 환율·금리 → 밤사이 이슈 → 관심 ETF다. 요청 합계 상한 안에서 모두 한 번씩 먼저 찾고, 남은 요청으로
         두 번째를 찾으므로 차례가 뒤인 문장이 상한에 걸린다. 보유는 멤버 중 한 명이라도 보유한 ETF이고, 멤버를 읽지 못하면
-        모두 보유로 본다. 눈에 띄는 점은 '근거 약함'을 그대로 보여 주고, 마감 후 판에서 시장과 같은 방향(부호가 같고 차이가
+        모두 보유로 본다. 아침 판 ETF별 예상은 다시 찾지 않고 '근거 약함' 표시로 그대로 내보내며, 눈에 띄는 점도 같다. 그리고 마감 후 판에서 시장과 같은 방향(부호가 같고 차이가
         설정값 이내)으로 움직인 ETF의 이유는 시장 전체의 움직임으로 설명되므로 따로 찾지 않는다."""
         output = draft.draft.output
         if output is None or output.insufficient_evidence:
@@ -62,7 +62,7 @@ class DailySentences:
         found = []
         for no, (name, _) in enumerate(sentence_slots(output), start=1):
             p = slot_point(output, no)
-            if p is None or not p.shortfall or p.kind == POINT_NOTABLE:
+            if p is None or not p.shortfall or p.kind in (POINT_NOTABLE, POINT_OUTLOOK):
                 continue
             if p.kind == POINT_ETF and p.symbol in etfs and moves_with_market(
                     etfs[p.symbol].rate, draft.input.background or (), self.core.settings):

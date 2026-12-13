@@ -16,13 +16,10 @@ from briefing.article_groups import RESEARCH_MARK, ArticleRow, GroupedArticles, 
 from briefing.config import DEFAULT_DAILY_SETTINGS, DEFAULT_SETTINGS, CoreSettings, DailySettings
 from briefing.daily_inputs import PRE_OPEN_NOTICE, MemberIssue, no_reason_count
 from briefing.daily_prompts import (
-    DIRECTION_UNSURE,
-    DIRECTIONS,
     NO_REASON_STATEMENT,
     SHARED_SCHEMA_MORNING,
     SHARED_SCHEMA_POST_CLOSE,
     REWRITE_ADDENDUM,
-    REWRITE_ADDENDUM_OUTLOOK,
     REWRITE_ADDENDUM_POST_CLOSE,
     SYSTEM_PROMPT,
     SYSTEM_PROMPT_POST_CLOSE,
@@ -62,7 +59,6 @@ from briefing.daily_output import (
     POINT_ETF,
     POINT_FX,
     POINT_KR_PREV,
-    POINT_OUTLOOK,
     POINT_RATE,
     Point,
     _repeat_error,
@@ -450,11 +446,9 @@ class DailyLlmWriter:
                                    "shortfall": current.shortfall, "newRefs": list(new_refs)}
         if current.symbol is not None:
             rewrite["symbol"] = current.symbol
-        # 밤사이 이슈·ETF 이유의 입력 모양은 그대로 두고, 환율·금리·전 거래일 칸과 ETF별 예상에만 종류(와 방향)를 알린다.
-        if current.kind in (POINT_FX, POINT_RATE, POINT_KR_PREV, POINT_OUTLOOK):
+        # 밤사이 이슈·ETF 이유의 입력 모양은 그대로 두고, 환율·금리·전 거래일 칸에만 종류를 알린다.
+        if current.kind in (POINT_FX, POINT_RATE, POINT_KR_PREV):
             rewrite["kind"] = current.kind
-        if current.direction is not None:
-            rewrite["direction"] = current.direction
         # 마지막 검사는 같은 기사를 두 문장이 이유로 쓰면 고치게 하므로, 다른 문장이 이미 쓴 기사를 미리 알린다.
         articles = {e.ref for s in sections for e in s.entries if e.kind == KIND_NEWS}
         taken = [ref for ref in dict.fromkeys(other_refs) if ref in articles]
@@ -464,19 +458,16 @@ class DailyLlmWriter:
         allowed = frozenset(e.ref for s in sections for e in s.entries)
         post_close = i.edition == EDITION_POST_CLOSE
         tickers = self.forbidden_tickers(i) if post_close else frozenset()
-        outlook = current.kind == POINT_OUTLOOK
         system = SYSTEM_PROMPT_POST_CLOSE if post_close else SYSTEM_PROMPT
         # 출력 형식은 첫 작성과 같은 판 공통 형식이다(형식이 다르면 근거 캐시를 읽지 못한다). 모양은 덧붙임이 알린다.
         schema = SHARED_SCHEMA_POST_CLOSE if post_close else SHARED_SCHEMA_MORNING
-        if outlook:
-            addendum = REWRITE_ADDENDUM_OUTLOOK
-        elif post_close and current.kind == POINT_ETF:
+        if post_close and current.kind == POINT_ETF:
             addendum = REWRITE_ADDENDUM_POST_CLOSE
         else:
             addendum = REWRITE_ADDENDUM
-        # 이유를 찾지 못한 ETF 이유, 금리 기사가 없다는 칸, 전 거래일 이유를 찾지 못한 칸, 예상 어려움만 근거 번호 없이 둘 수 있다
+        # 이유를 찾지 못한 ETF 이유, 금리 기사가 없다는 칸, 전 거래일 이유를 찾지 못한 칸만 근거 번호 없이 둘 수 있다
         # (근거 약함이어야 함).
-        no_refs_ok = current.kind in (POINT_ETF, POINT_FX, POINT_RATE, POINT_KR_PREV, POINT_OUTLOOK)
+        no_refs_ok = current.kind in (POINT_ETF, POINT_FX, POINT_RATE, POINT_KR_PREV)
         shared = not post_close and current.kind in ("", POINT_FX, POINT_RATE, POINT_KR_PREV)
         rejected: list[LlmAttempt] = []
         for attempt in range(1, self.max_attempts + 1):
@@ -488,7 +479,6 @@ class DailyLlmWriter:
                 output = parse_output(raw, allowed, tickers, weak_without_refs=no_refs_ok)
                 if output.insufficient_evidence or len(output.points) != 1:
                     raise InvalidDailyOutput("rewrite must return exactly one point")
-                direction = _rewritten_direction(raw, output.points[0]) if outlook else None
                 repeated = member_repeat_reason(
                     output.points[0].statement, _issues_by_etf(i).get(current.symbol or "", ())) \
                     if current.kind == POINT_ETF else None
@@ -505,9 +495,8 @@ class DailyLlmWriter:
                 log.warning("daily LLM sentence rewrite attempt %d/%d failed for job %s: %s",
                             attempt, self.max_attempts, i.job_id, error)
                 continue
-            # 다시 쓴 문장은 원래 문장의 종류와 ETF를 이어받는다. ETF별 예상은 새로 정한 방향을 쓴다.
-            point = replace(output.points[0], kind=current.kind, symbol=current.symbol,
-                            direction=direction if outlook else current.direction)
+            # 다시 쓴 문장은 원래 문장의 종류와 ETF를 이어받는다.
+            point = replace(output.points[0], kind=current.kind, symbol=current.symbol)
             return PointRewrite(point, tuple(rejected), AcceptedAttempt(attempt, user, raw, usage, groups))
         return PointRewrite(None, tuple(rejected))
 
@@ -517,19 +506,6 @@ def refs_cited_by_others(output: DailyOutput, current: Point) -> tuple[str, ...]
     others = (p for p in (*output.points, *output.issues, *output.others, *output.outlooks, *output.reviews)
               if p is not current)
     return tuple(dict.fromkeys(ref for p in others for ref in p.refs))
-
-
-def _rewritten_direction(raw: str, point: Point) -> str:
-    """다시 쓴 ETF별 예상의 방향. 처음 작성의 검사와 같다: 목록 안 값이어야 하고, 방향을 정했으면 근거 번호가 있어야 하며,
-    '예상 어려움'은 근거 약함이어야 한다."""
-    direction = json.loads(raw)["points"][0].get("direction")
-    if direction not in DIRECTIONS:
-        raise InvalidDailyOutput("etf direction is not one of the allowed values")
-    if direction == DIRECTION_UNSURE and point.shortfall is None:
-        raise InvalidDailyOutput("etf direction is unsure but is not marked weak")
-    if direction != DIRECTION_UNSURE and not point.refs:
-        raise InvalidDailyOutput("etf has a direction but cites no refs")
-    return direction
 
 
 def build_daily_writer(env: Mapping[str, str],

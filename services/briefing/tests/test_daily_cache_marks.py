@@ -92,4 +92,4 @@ def test_the_shared_schema_only_requires_what_every_call_returns(schema):
     # 첫 작성의 칸과 다시 쓰기의 points를 모두 담되, 다시 쓰기가 내지 않는 칸은 필수로 두지 않는다.
     assert schema["required"] == ["insufficientEvidence"]
     item = schema["properties"]["points"]["items"]
-    assert set(item["required"]) == {"statement", "refs", "weak", "shortfall"} and "direction" in item["properties"]
+    assert set(item["required"]) == {"statement", "refs", "weak", "shortfall"} and "direction" not in item["properties"]

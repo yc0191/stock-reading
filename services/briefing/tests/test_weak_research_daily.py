@@ -306,26 +306,23 @@ def test_morning_rewrite_leaves_exactly_one_outlook_record_that_matches_the_fina
     assert "다시 찾은 기사가 영향을 줬을 수 있습니다." in text
 
 
-def test_a_rewritten_morning_outlook_leaves_its_new_direction_in_the_outlook_record():
+def test_a_weak_morning_outlook_is_sent_as_weak_without_research():
     flow = DailyFlow("morning", [], [])
     unsure = {"direction": "예상 어려움", "reason": "근거가 부족합니다.", "refs": [], "weak": True, "shortfall": SHORTFALL}
-    rewritten = json.dumps({"points": [{"direction": "하락", "statement": "새 기사로 내릴 수 있습니다.", "refs": ["r1"],
-                                        "weak": False, "shortfall": ""}], "insufficientEvidence": False},
-                           ensure_ascii=False)
     flow.report_llm.outputs = [json.dumps({**json.loads(daily_output(point(STRONG_TEXT, flow.ref))), "etfs": [unsure]},
-                                          ensure_ascii=False), rewritten]
-    flow.query_llm.outputs = [queries(*QUERIES)]
+                                          ensure_ascii=False)]
     flow.to_first_report()
-    # 문장 번호: 밤사이 이슈 1, 전 거래일 한국 증시 2, 환율 3, 금리 4, 첫 ETF 예상 5.
-    flow.complete(flow.rid(5))
-    flow.stable([in_range(flow)], flow.rid(5))
 
+    # 약한 ETF 예상은 재검색(검색어 만들기 LLM, 기사 조회 요청)도 다시 쓰기도 없이 근거 약함 표시로 그대로 나간다.
+    assert flow.query_llm.calls == [] and flow.research_requests() == []
+    assert len(flow.report_llm.calls) == 1
     (event,) = flow.published()
+    assert weak_shown(event.value["payload"]["text"], SHORTFALL)
     (entry,) = flow.records.of_type(EntryType.ETF_OUTLOOK)
     first = entry.data["outlooks"][0]
-    # 마감 후 판이 다시 읽어 대조하는 기록에 다시 쓴 방향과 이유가 남는다.
-    assert (first["direction"], first["reason"], first["weak"]) == ("하락", "새 기사로 내릴 수 있습니다.", False)
-    assert "하락 예상" in event.value["payload"]["text"]
+    assert (first["direction"], first["reason"], first["weak"]) == ("예상 어려움", "근거가 부족합니다.", True)
+    (result,) = flow.records.results()
+    assert (result.weak_count, result.research_count) == (1, 0)
 
 
 def test_daily_with_several_weak_sentences_sends_one_separate_research_job_per_sentence(edition):

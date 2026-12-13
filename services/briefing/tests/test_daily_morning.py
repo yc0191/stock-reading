@@ -176,6 +176,14 @@ def test_insufficient_evidence_skips_the_outlook_and_the_issue_cells():
 
 # ---- 지시문 ----
 
+def test_the_morning_prompt_does_not_call_an_outlook_weak_only_because_the_future_is_unknown():
+    rule = next(line for line in SYSTEM_PROMPT.splitlines() if line.startswith("- etfs의 예상 문장은"))
+    assert "앞으로의 흐름을 아직 알 수 없다는 이유만으로 weak를 true로 하지 않습니다" in rule
+    assert "단서가 입력에 없거나" in rule and "weak를 true로 하고" in rule
+    # 담긴 종목의 등락은 etfInfo의 symbol과 미국 종목 항목의 ticker를 맞춰 읽게 한다(둘이 따로 있어 이어 주지 않으면 단서로 못 쓴다).
+    assert "members)의 symbol과 항목 \"미국 종목 직전 장 등락\"의 ticker가 같은 것" in SYSTEM_PROMPT
+
+
 def test_the_morning_prompt_allows_a_direction_for_etfs_only_and_still_forbids_advice():
     for word in ("상승", "하락", "보합", "예상 어려움", "매수·매도·보유 권유"):
         assert word in SYSTEM_PROMPT
@@ -289,61 +297,51 @@ def test_a_rule_based_morning_leaves_no_outlook_and_still_shows_the_issue_cells(
 
 # ---- 문장 단위 재검색: 대상과 차례, ETF별 예상·환율·금리 다시 쓰기 ----
 
-def research_draft(members):
-    """밤사이 이슈 1(약함), 환율 1(약함), ETF별 예상 2(TEST01·TEST02 모두 약함)인 아침 판 초안."""
+def research_draft(members, etf_reasons=False):
+    """밤사이 이슈 1(약함), 환율 1(약함), ETF 2(TEST01·TEST02 모두 약함)인 판 초안.
+
+    기본은 아침 판이라 ETF 문장이 ETF별 예상(outlooks)이고, etf_reasons면 마감 후 판처럼 ETF 이유(points)다."""
     i = DailyInput("job", "morning", MORNING_AT, MORNING_AT,
                    tuple(EtfDay(s, None, None, None, None, None, (), False) for s in ("TEST01", "TEST02")),
                    False, (), (), (), False)
-    output = DailyOutput(
-        (Point("밤사이 이슈입니다.", ("B1",), "부족 이슈"),), False,
-        issues=(Point("환율 문장입니다.", ("B1",), "부족 환율", "fx"), Point("금리 문장입니다.", ("B1",), None, "rate")),
-        outlooks=(Point("관심 예상입니다.", (), "부족 관심", "outlook", "TEST01", "예상 어려움"),
-                  Point("보유 예상입니다.", (), "부족 보유", "outlook", "TEST02", "예상 어려움")))
+    issues = (Point("환율 문장입니다.", ("B1",), "부족 환율", "fx"), Point("금리 문장입니다.", ("B1",), None, "rate"))
+    if etf_reasons:
+        output = DailyOutput(
+            (Point("밤사이 이슈입니다.", ("B1",), "부족 이슈"),
+             Point("관심 이유입니다.", ("B1",), "부족 관심", "etf", "TEST01"),
+             Point("보유 이유입니다.", ("B1",), "부족 보유", "etf", "TEST02")), False, issues=issues)
+    else:
+        output = DailyOutput(
+            (Point("밤사이 이슈입니다.", ("B1",), "부족 이슈"),), False, issues=issues,
+            outlooks=(Point("관심 예상입니다.", (), "부족 관심", "outlook", "TEST01", "예상 어려움"),
+                      Point("보유 예상입니다.", (), "부족 보유", "outlook", "TEST02", "예상 어려움")))
     core = SimpleNamespace(settings=DailySettings(), members=FakeMembers(members))
     job = SimpleNamespace(job_id="job", edition="morning")
     return DailySentences(core), DailyDraft(job, i, (), _Draft("", "llm", (), False, (), output))
 
 
 def test_weak_sentences_are_searched_held_etfs_first_then_fx_rate_then_overnight_then_watched_etfs():
-    sentences, draft = research_draft([member(1, held=("TEST02",), watched=("TEST01",))])
-    # 문장 번호: 밤사이 이슈 1, 환율 2, 금리 3, ETF 예상 TEST01 4, TEST02 5.
+    sentences, draft = research_draft([member(1, held=("TEST02",), watched=("TEST01",))], etf_reasons=True)
+    # 문장 번호: 밤사이 이슈 1, ETF 이유 TEST01 2, TEST02 3, 환율 4, 금리 5.
     assert [(w.no, w.text) for w in sentences.weak_sentences(draft)] == [
-        (5, "보유 예상입니다."), (2, "환율 문장입니다."), (1, "밤사이 이슈입니다."), (4, "관심 예상입니다.")]
-    assert sentences.sentence_text(draft, 2) == "환율 문장입니다."
+        (3, "보유 이유입니다."), (4, "환율 문장입니다."), (1, "밤사이 이슈입니다."), (2, "관심 이유입니다.")]
+    assert sentences.sentence_text(draft, 4) == "환율 문장입니다."
     assert sentences.query_context(draft, sentences.weak_sentences(draft)[0])["etf"]["symbol"] == "TEST02"
 
 
 def test_an_etf_held_by_any_member_counts_as_held_and_unknown_members_make_every_etf_held():
-    sentences, draft = research_draft([member(1, watched=("TEST01", "TEST02")), member(2, held=("TEST01",))])
-    assert [w.no for w in sentences.weak_sentences(draft)] == [4, 2, 1, 5]
-    sentences, draft = research_draft(None)
-    assert [w.no for w in sentences.weak_sentences(draft)] == [4, 5, 2, 1]
+    sentences, draft = research_draft([member(1, watched=("TEST01", "TEST02")), member(2, held=("TEST01",))],
+                                      etf_reasons=True)
+    assert [w.no for w in sentences.weak_sentences(draft)] == [2, 4, 1, 3]
+    sentences, draft = research_draft(None, etf_reasons=True)
+    assert [w.no for w in sentences.weak_sentences(draft)] == [2, 3, 4, 1]
 
 
-def test_a_rewritten_outlook_may_take_a_new_direction_and_keeps_its_etf():
-    i, sections = morning_input()
-    current = Point("근거가 부족합니다.", (), "기사가 더 필요합니다.", "outlook", "TEST01", "예상 어려움")
-    answer = json.dumps({"points": [{"direction": "상승", "statement": "새 기사로 오를 수 있습니다.", "refs": ["B1"],
-                                     "weak": False, "shortfall": ""}], "insufficientEvidence": False}, ensure_ascii=False)
-    llm = FakeLlm(answer)
-    result = DailyLlmWriter(llm, 3).rewrite_point(i, sections, current, 4, ())
-    assert (result.point.kind, result.point.symbol, result.point.direction) == ("outlook", "TEST01", "상승")
-    system, user, schema = llm.calls[0]
-    assert json.loads(user)["rewrite"]["direction"] == "예상 어려움" and "direction" in schema["properties"]["points"]["items"]["properties"]
-
-
-@pytest.mark.parametrize("item, reason", [
-    ({"direction": "급등", "refs": ["B1"], "weak": False, "shortfall": ""}, "allowed values"),
-    ({"direction": "상승", "refs": [], "weak": True, "shortfall": "부족"}, "cites no refs"),
-    ({"direction": "예상 어려움", "refs": ["B1"], "weak": False, "shortfall": ""}, "unsure but is not marked weak"),
-])
-def test_a_rewritten_outlook_follows_the_first_write_rules(item, reason):
-    i, sections = morning_input()
-    current = Point("근거가 부족합니다.", (), "기사가 더 필요합니다.", "outlook", "TEST01", "예상 어려움")
-    bad = json.dumps({"points": [{"statement": "다시 쓴 이유입니다.", **item}], "insufficientEvidence": False},
-                     ensure_ascii=False)
-    result = DailyLlmWriter(FakeLlm(bad, bad, bad), 3).rewrite_point(i, sections, current, 4, ())
-    assert result.point is None and reason in result.rejected[0].reason
+def test_weak_morning_etf_outlooks_are_not_searched_again():
+    sentences, draft = research_draft([member(1, held=("TEST02",), watched=("TEST01",))])
+    # 문장 번호: 밤사이 이슈 1, 환율 2, 금리 3, ETF 예상 4·5. 약한 ETF 예상 둘은 찾을 문장에 들지 않는다.
+    assert [(w.no, w.text) for w in sentences.weak_sentences(draft)] == [(2, "환율 문장입니다."), (1, "밤사이 이슈입니다.")]
+    assert all(p.shortfall for p in draft.draft.output.outlooks)
 
 
 def test_a_rewritten_rate_cell_may_still_have_no_refs_when_weak_but_not_name_an_etf():
