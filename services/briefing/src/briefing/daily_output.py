@@ -188,8 +188,8 @@ def parse_morning_output(text: str, allowed_refs: frozenset[str], forbidden_tick
         outlooks.append(Point(reason, refs, shortfall, POINT_OUTLOOK, symbol, direction))
     if required_etfs - seen:
         raise InvalidDailyOutput(f"{len(required_etfs - seen)} etf(s) have no outlook")
-    issues = [_parse_issue(data[key], key, kind, allowed_refs, tickers)
-              for key, kind in MORNING_ISSUE_KEYS if data.get(key) is not None]
+    _require_issue_keys(data, MORNING_ISSUE_KEYS)
+    issues = [_parse_issue(data[key], key, kind, allowed_refs, tickers) for key, kind in MORNING_ISSUE_KEYS]
     others = _parse_others(data.get(OTHERS_KEY), allowed_refs, tickers)
     for p in (*points, *issues, *others):
         # 부족한 점도 근거 약함 모음으로 모두에게 나가므로 같이 본다.
@@ -306,8 +306,8 @@ def parse_post_close_output(text: str, allowed_refs: frozenset[str], forbidden_t
     if insufficient:
         # 근거 부족이면 LLM이 함께 낸 문장도 쓰지 않으므로 이슈 칸이 비었거나 깨져 있어도 거부하지 않는다.
         return DailyOutput((), True)
-    issue_points = [_parse_issue(data[key], key, kind, allowed_refs, tickers)
-                    for key, kind in ISSUE_KEYS if data.get(key) is not None]
+    _require_issue_keys(data, ISSUE_KEYS)
+    issue_points = [_parse_issue(data[key], key, kind, allowed_refs, tickers) for key, kind in ISSUE_KEYS]
     if required_etfs - seen:
         raise InvalidDailyOutput(f"{len(required_etfs - seen)} etf(s) with a daily move have no reason")
     if len(summary) != SUMMARY_LINES:
@@ -315,6 +315,13 @@ def parse_post_close_output(text: str, allowed_refs: frozenset[str], forbidden_t
     reviews = _parse_reviews(data.get("reviews"), allowed_refs, tickers, required_reviews)
     return DailyOutput(tuple(etf_points) + tuple(notable_points), False, tuple(summary), tuple(issue_points),
                        reviews=reviews)
+
+
+def _require_issue_keys(data: dict[str, Any], keys: tuple[tuple[str, str], ...]) -> None:
+    """공통 출력 형식은 필수를 줄였으므로(다시 쓰기가 내지 않는 칸) 첫 작성이 빼먹은 이슈 칸은 여기서 거부해 다시 받는다."""
+    missing = [key for key, _ in keys if data.get(key) is None]
+    if missing:
+        raise InvalidDailyOutput(f"output does not have {', '.join(missing)}")
 
 
 def _parse_reviews(raw_reviews: Any, allowed_refs: frozenset[str], tickers: re.Pattern[str] | None,

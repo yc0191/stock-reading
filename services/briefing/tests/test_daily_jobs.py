@@ -168,6 +168,11 @@ def filings_response(seq=1, filings=None, job_id=TICK_ID):
     })
 
 
+# 공통 출력 형식은 이슈 칸을 필수로 두지 않아 파서가 칸마다 있는지 본다. 약한 칸은 문장 재검색을 일으키므로 근거 있는 칸으로 채운다.
+KR_NOT_FOUND = {"statement": "전 거래일 한국 증시는 미국 지수와 함께 움직였을 수 있습니다.", "refs": ["B1"], "weak": False,
+                "shortfall": ""}
+
+
 def morning_output(*refs, symbols=("TEST01",), directions=None, **extra):
     """아침 판 Claude 출력. 요약 한 줄, ETF마다 방향 예상 한 줄(근거는 refs, 기본 B1), 환율·금리 이슈 칸."""
     cited = list(refs) or ["B1"]
@@ -176,13 +181,17 @@ def morning_output(*refs, symbols=("TEST01",), directions=None, **extra):
             for symbol in symbols]
     issue = {"statement": "환율이 영향을 줄 수 있습니다.", "refs": cited, "weak": False, "shortfall": ""}
     return json.dumps({"points": [{"statement": "미국 지수가 오른 가운데 공시가 나왔을 수 있습니다.",
-                                   "refs": cited}], "etfs": etfs, "fxIssue": issue,
+                                   "refs": cited}], "etfs": etfs, "fxIssue": issue, "krPrevIssue": KR_NOT_FOUND,
                        "rateIssue": {**issue, "statement": "받은 자료에 금리 관련 기사가 없습니다.", "refs": [],
                                      "weak": True, "shortfall": "금리 기사가 더 있어야 합니다."},
                        "insufficientEvidence": False, **extra}, ensure_ascii=False)
 
 
 good_output = morning_output
+
+
+# 공통 출력 형식은 이슈 칸을 필수로 두지 않으므로 파서가 칸마다 있는지 본다. 시험 응답은 근거 있는 한 줄로 채운다.
+ISSUE_CELL = {"statement": "환율이 영향을 줄 수 있습니다.", "refs": ["B1"], "weak": False, "shortfall": ""}
 
 
 def post_close_output(symbols=("TEST01", "TEST02", "TEST03"), refs=None, weak=(), notables=(), summary=None,
@@ -196,7 +205,7 @@ def post_close_output(symbols=("TEST01", "TEST02", "TEST03"), refs=None, weak=()
     return json.dumps({"summary": ["국내 증시와 ETF가 함께 움직였습니다.", "일부 ETF는 근거가 약합니다."]
                        if summary is None else summary,
                        "etfs": [] if insufficient else etfs, "notables": list(notables),
-                       "insufficientEvidence": insufficient}, ensure_ascii=False)
+                       "fxIssue": ISSUE_CELL, "rateIssue": ISSUE_CELL, "insufficientEvidence": insufficient}, ensure_ascii=False)
 
 
 @pytest.fixture

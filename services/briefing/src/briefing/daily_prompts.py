@@ -226,25 +226,39 @@ REWRITE_ADDENDUM_POST_CLOSE = """
 - 새 기사에 sameEventAs가 있거나 새 기사가 같은 사건 묶음(sameEventArticles)의 기사를 가리키면 그 기사들과 함께 읽어 종합하고, 기사끼리 수치·해석이 다르면 위의 규칙대로 양쪽을 쓰고 단정하지 않습니다.
 - 근거 번호·단정 금지·티커 금지·구성 종목 이슈 되풀이 금지 같은 위의 규칙은 그대로 지킵니다."""
 
-# 아침 판 ETF별 예상 하나를 다시 쓸 때의 출력 형식. 새 근거로 방향이 바뀔 수 있어 방향을 함께 받는다.
-OUTPUT_SCHEMA_OUTLOOK_REWRITE: dict[str, Any] = {
-    "type": "object",
-    "properties": {
-        "points": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {"direction": {"type": "string", "enum": list(DIRECTIONS)}, "statement": {"type": "string"},
-                               **_REASONED_ITEM},
-                "required": ["direction", "statement", "refs", "weak", "shortfall"],
-                "additionalProperties": False,
-            },
-        },
-        "insufficientEvidence": {"type": "boolean"},
-    },
-    "required": ["points", "insufficientEvidence"],
-    "additionalProperties": False,
+# 같은 판의 첫 작성·문장 다시 쓰기·예상 다시 쓰기가 함께 쓰는 출력 형식. 출력 형식이 호출마다 다르면 지시문 앞부분이 달라져
+# 근거 캐시를 서로 읽지 못하므로, 판마다 형식 하나로 맞추고 호출별 모양은 덧붙임이 알린다. 첫 작성의 칸은 그대로 두되
+# 다시 쓰기가 내지 않는 칸을 위해 필수는 공통 칸(points가 있으면 insufficientEvidence)만 둔다. 첫 작성에 빠진 칸은 파서가 거른다.
+# points의 direction은 아침 판 예상 다시 쓰기만 낸다.
+_SHARED_POINT_ITEM: dict[str, Any] = {
+    **OUTPUT_SCHEMA["properties"]["points"]["items"],
+    "properties": {**OUTPUT_SCHEMA["properties"]["points"]["items"]["properties"],
+                   "direction": {"type": "string", "enum": list(DIRECTIONS)}},
 }
+
+
+# 마지막 검사의 한 번에 고치기 응답 칸. 이 호출도 같은 형식을 보내야 근거 캐시를 읽는다.
+_SHARED_FIXES: dict[str, Any] = {
+    "type": "array",
+    "items": {
+        "type": "object",
+        "properties": {"sentenceNo": {"type": "integer"}, "statement": {"type": "string"},
+                       "refs": {"type": "array", "items": {"type": "string"}}},
+        "required": ["sentenceNo", "statement", "refs"],
+        "additionalProperties": False,
+    },
+}
+
+
+def _shared_schema(first_write: dict[str, Any]) -> dict[str, Any]:
+    return {"type": "object",
+            "properties": {**first_write["properties"], "points": {"type": "array", "items": _SHARED_POINT_ITEM},
+                           "fixes": _SHARED_FIXES},
+            "required": ["insufficientEvidence"], "additionalProperties": False}
+
+
+SHARED_SCHEMA_MORNING = _shared_schema(OUTPUT_SCHEMA_MORNING)
+SHARED_SCHEMA_POST_CLOSE = _shared_schema(OUTPUT_SCHEMA_POST_CLOSE)
 
 REWRITE_ADDENDUM_OUTLOOK = """
 

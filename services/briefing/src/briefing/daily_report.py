@@ -19,10 +19,8 @@ from briefing.daily_prompts import (
     DIRECTION_UNSURE,
     DIRECTIONS,
     NO_REASON_STATEMENT,
-    OUTPUT_SCHEMA,
-    OUTPUT_SCHEMA_MORNING,
-    OUTPUT_SCHEMA_OUTLOOK_REWRITE,
-    OUTPUT_SCHEMA_POST_CLOSE,
+    SHARED_SCHEMA_MORNING,
+    SHARED_SCHEMA_POST_CLOSE,
     REWRITE_ADDENDUM,
     REWRITE_ADDENDUM_OUTLOOK,
     REWRITE_ADDENDUM_POST_CLOSE,
@@ -416,8 +414,8 @@ class DailyLlmWriter:
         post_close = i.edition == EDITION_POST_CLOSE
         # 아침 판은 미국 종목 이름·티커를 문장에 쓸 수 있다. 멤버마다 거른 근거만 인용하므로 남의 보유 종목이 드러나지 않는다.
         tickers = self.forbidden_tickers(i) if post_close else frozenset()
-        prompt, schema = (SYSTEM_PROMPT_POST_CLOSE, OUTPUT_SCHEMA_POST_CLOSE) if post_close \
-            else (SYSTEM_PROMPT, OUTPUT_SCHEMA_MORNING)
+        prompt, schema = (SYSTEM_PROMPT_POST_CLOSE, SHARED_SCHEMA_POST_CLOSE) if post_close \
+            else (SYSTEM_PROMPT, SHARED_SCHEMA_MORNING)
         rejected: list[LlmAttempt] = []
         for attempt in range(1, self.max_attempts + 1):
             raw: str | None = None
@@ -468,12 +466,14 @@ class DailyLlmWriter:
         tickers = self.forbidden_tickers(i) if post_close else frozenset()
         outlook = current.kind == POINT_OUTLOOK
         system = SYSTEM_PROMPT_POST_CLOSE if post_close else SYSTEM_PROMPT
+        # 출력 형식은 첫 작성과 같은 판 공통 형식이다(형식이 다르면 근거 캐시를 읽지 못한다). 모양은 덧붙임이 알린다.
+        schema = SHARED_SCHEMA_POST_CLOSE if post_close else SHARED_SCHEMA_MORNING
         if outlook:
-            addendum, schema = REWRITE_ADDENDUM_OUTLOOK, OUTPUT_SCHEMA_OUTLOOK_REWRITE
+            addendum = REWRITE_ADDENDUM_OUTLOOK
         elif post_close and current.kind == POINT_ETF:
-            addendum, schema = REWRITE_ADDENDUM_POST_CLOSE, OUTPUT_SCHEMA
+            addendum = REWRITE_ADDENDUM_POST_CLOSE
         else:
-            addendum, schema = REWRITE_ADDENDUM, OUTPUT_SCHEMA
+            addendum = REWRITE_ADDENDUM
         # 이유를 찾지 못한 ETF 이유, 금리 기사가 없다는 칸, 전 거래일 이유를 찾지 못한 칸, 예상 어려움만 근거 번호 없이 둘 수 있다
         # (근거 약함이어야 함).
         no_refs_ok = current.kind in (POINT_ETF, POINT_FX, POINT_RATE, POINT_KR_PREV, POINT_OUTLOOK)

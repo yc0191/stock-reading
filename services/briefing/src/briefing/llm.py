@@ -150,7 +150,8 @@ class AnthropicClient:
         # 캐싱 표시는 지시문 블록에 붙인다. 다시 쓰기 덧붙임은 별도 블록이라, 같은 종류의 처음 작성 호출과
         # 첫 블록이 같아 그 캐시를 그대로 읽는다. 앞부분을 캐시할 입력(CachedUser)이면 근거도 블록으로 나눠 캐시하고
         # 덧붙임은 근거 뒤에 둔다.
-        blocks: list[dict[str, Any]] = [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}]
+        block: dict[str, Any] = {"type": "text", "text": str(system), "cache_control": {"type": "ephemeral"}}
+        blocks: list[dict[str, Any]] = [block]
         content: str | list[dict[str, Any]] = str(user)
         if getattr(user, "breaks", ()):
             content = user_blocks(user, addendum)

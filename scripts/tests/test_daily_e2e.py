@@ -83,7 +83,7 @@ def test_fake_llm_writes_the_morning_shape_with_one_outlook_per_etf_and_the_brie
         ("TEST01", "상승", ["B1"]), ("TEST02", "상승", ["B1"])]
     parsed = parse_morning_output(de.fake_llm_output(user), frozenset({"B1"}), frozenset(),
                                   frozenset({"TEST01", "TEST02"}))
-    assert [p.kind for p in parsed.issues] == ["fx", "rate"]
+    assert [p.kind for p in parsed.issues] == ["krPrev", "fx", "rate"]
 
 
 def test_fake_llm_says_evidence_is_insufficient_without_refs():
@@ -97,8 +97,9 @@ def test_fake_llm_writes_the_post_close_shape_with_one_reason_per_etf_that_has_a
         {"name": "보유 ETF별 하루 등락", "entries": [{"ref": "E1", "symbol": "TEST01"}, {"ref": "E2", "symbol": "TEST02"}]}]})
     output = json.loads(de.fake_llm_output(user))
     assert output["summary"] == [de.FAKE_STATEMENT, de.FAKE_STATEMENT] and output["notables"] == []
-    # 환율 항목이 없으면 환율 이슈는 내지 않고, 금리 이슈는 근거 번호 없이 근거 약함으로 쓴다.
-    assert "fxIssue" not in output
+    # 환율 항목이 없어도 환율 이슈 칸은 내되(첫 작성이 빼면 거부), 근거 번호 없이 근거 약함으로 쓴다. 금리 이슈도 같다.
+    assert output["fxIssue"] == {"statement": de.FAKE_STATEMENT, "refs": [], "weak": True,
+                                 "shortfall": "환율을 다룬 자료가 더 있어야 합니다."}
     assert output["rateIssue"] == {"statement": de.FAKE_RATE_ISSUE, "refs": [], "weak": True,
                                    "shortfall": "금리를 다룬 기사가 더 있어야 합니다."}
     assert output["etfs"] == [{"symbol": "TEST01", "reason": de.FAKE_STATEMENT, "refs": ["E1"], "weak": False,

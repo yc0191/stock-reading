@@ -272,6 +272,8 @@ class BatchFixCall:
     addendum: str
     item_schema: dict[str, Any]
     user: Callable[[Mapping[str, Any]], str]
+    # 처음 작성과 출력 형식을 같게 보내야 할 때(근거 캐시를 읽으려고) 쓰는 형식. 없으면 item_schema로 만든다.
+    schema: dict[str, Any] | None = None
 
 
 FIXES_KEY = "fixes"
@@ -464,7 +466,7 @@ class FinalCheck:
         """문제 문장을 한 호출로 함께 고친다. 문장마다 따로 검증해 통과한 문장만 쓰고, 남은 문장만 다음 시도에 다시 보낸다.
         시도 횟수 상한은 문장마다 고칠 때와 같다. 하나도 못 고치면 None."""
         call = self.adapter.batch_fix_call(draft)
-        schema = batch_fix_schema(call.item_schema)
+        schema = call.schema or batch_fix_schema(call.item_schema)
         by_no = {s.no: s for s in inspection.sentences}
         first_line, _ = self.adapter.mail(draft)
         mail = {"firstLine": first_line, "sentences": [s.as_input() for s in inspection.sentences]}

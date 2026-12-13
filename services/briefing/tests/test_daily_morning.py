@@ -45,7 +45,7 @@ def etf_item(symbol, direction="상승", refs=("B1",), weak=False, **extra):
 
 def reply(etfs, **extra):
     return json.dumps({"points": [{"statement": "시장 흐름입니다.", "refs": ["B1"], "weak": False, "shortfall": ""}],
-                       "etfs": etfs, "fxIssue": ISSUE, "rateIssue": ISSUE, "insufficientEvidence": False, **extra},
+                       "etfs": etfs, "fxIssue": ISSUE, "rateIssue": ISSUE, "krPrevIssue": ISSUE, "insufficientEvidence": False, **extra},
                       ensure_ascii=False)
 
 
@@ -59,7 +59,7 @@ def test_every_etf_gets_one_direction_and_the_issue_cells_are_kept():
     out = parse(reply([etf_item("TEST01"), etf_item("TEST02", "하락", ("B2",))]))
     assert [(p.symbol, p.direction, p.refs) for p in out.outlooks] == [("TEST01", "상승", ("B1",)),
                                                                        ("TEST02", "하락", ("B2",))]
-    assert [p.kind for p in out.issues] == ["fx", "rate"]
+    assert [p.kind for p in out.issues] == ["krPrev", "fx", "rate"]
     assert out.cited_refs() == ("B1", "B2")
 
 
@@ -158,6 +158,15 @@ def test_a_member_does_not_get_an_other_issue_that_cites_evidence_outside_their_
     mine = DailyInput("job", "morning", MORNING_AT, MORNING_AT, (), False, (), (), (), False)
     sections = (Section("TEST", "있음", (), (Entry("B1", {}, "자료 하나"),)),)
     assert [p.statement for p in member_output(out, mine, sections).others] == ["모두가 받는 이슈입니다."]
+
+
+@pytest.mark.parametrize("missing", ["fxIssue", "rateIssue", "krPrevIssue"])
+def test_a_first_write_that_leaves_out_an_issue_cell_is_rejected(missing):
+    # 공통 출력 형식은 필수를 줄였으므로 빠진 이슈 칸은 파서가 거부해 다시 받는다.
+    data = json.loads(reply([etf_item("TEST01"), etf_item("TEST02")], krPrevIssue=ISSUE))
+    del data[missing]
+    with pytest.raises(InvalidDailyOutput, match=missing):
+        parse(json.dumps(data, ensure_ascii=False))
 
 
 def test_insufficient_evidence_skips_the_outlook_and_the_issue_cells():

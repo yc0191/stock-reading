@@ -362,14 +362,6 @@ def test_the_issue_cells_sit_between_the_notables_and_the_etf_lines_in_both_form
         assert FX_SENTENCE in body and RATE_SENTENCE in body and "[출처 1]" in body
 
 
-def test_an_issue_cell_is_written_even_without_claude_text_and_the_rate_cell_says_it_has_no_data():
-    payload = run_post_close(regular_rows(), FakeLlm(post_close_output()), REGULAR_AT, POST_CLOSE_BACKGROUND)
-    # Claude가 칸을 내지 않은 판도 두 칸은 늘 있다.
-    for body in (payload["text"], payload["html"]):
-        assert "환율 이슈" in body and "금리 이슈" in body
-    assert "금리 이슈:\n  - 자료 없음" in payload["text"]
-
-
 def test_the_issue_cells_are_in_a_rule_based_edition_and_the_one_made_before_the_open():
     rule = run_post_close(regular_rows(), FakeLlm(*[LlmCallError("down")] * 3), REGULAR_AT, POST_CLOSE_BACKGROUND)
     pre = run_post_close([day_row("TEST01", "0.00")], FakeLlm())
@@ -393,8 +385,14 @@ def test_issue_sentences_are_parsed_with_their_kind_and_refs():
     assert all(p.kind == "etf" for p in output.points)
 
 
-def test_an_output_without_the_issue_cells_is_still_accepted():
-    assert parse(two_etf_output()).issues == ()
+@pytest.mark.parametrize("missing", [("fxIssue",), ("rateIssue",), ("fxIssue", "rateIssue")])
+def test_an_output_that_leaves_out_an_issue_cell_is_rejected(missing):
+    # 공통 출력 형식은 이 칸을 필수로 두지 않으므로 파서가 거부해 다시 받는다.
+    data = json.loads(two_etf_output())
+    for key in missing:
+        del data[key]
+    with pytest.raises(InvalidDailyOutput, match=missing[0]):
+        parse(json.dumps(data, ensure_ascii=False))
 
 
 @pytest.mark.parametrize("bad", [

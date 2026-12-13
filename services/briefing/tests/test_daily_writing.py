@@ -25,8 +25,9 @@ from briefing.daily_sections import (
     member_line,
 )
 from briefing.daily_prompts import (
-    OUTPUT_SCHEMA_MORNING,
     OUTPUT_SCHEMA_POST_CLOSE,
+    SHARED_SCHEMA_MORNING,
+    SHARED_SCHEMA_POST_CLOSE,
     SYSTEM_PROMPT,
     SYSTEM_PROMPT_POST_CLOSE,
 )
@@ -63,13 +64,17 @@ def day_input(etfs, issues=(), articles=None, filings=(), background=()):
                       tuple(filings), False, etf_articles=articles, member_issues=tuple(issues))
 
 
+# 인용 번호를 늘리지 않도록 근거 없는 약한 칸으로 채운다.
+ISSUE_CELL = {"statement": "받은 자료에서 이유를 찾지 못했습니다.", "refs": [], "weak": True, "shortfall": "자료가 더 있어야 합니다."}
+
+
 def llm_output(etfs=None, summary=("첫째 줄입니다.", "둘째 줄입니다."), notables=(), insufficient=False):
     etfs = [{"symbol": "TEST01", "reason": "업종 흐름이 영향을 줬을 수 있습니다.", "refs": ["E1"], "weak": False,
              "shortfall": ""},
             {"symbol": "TEST02", "reason": "시장과 함께 움직였을 수 있습니다.", "refs": ["E2"], "weak": False,
              "shortfall": ""}] if etfs is None else etfs
     return json.dumps({"summary": list(summary), "etfs": etfs, "notables": list(notables),
-                       "insufficientEvidence": insufficient}, ensure_ascii=False)
+                       "fxIssue": ISSUE_CELL, "rateIssue": ISSUE_CELL, "insufficientEvidence": insufficient}, ensure_ascii=False)
 
 
 def parse(text, issues=None, required=REQUIRED):
@@ -257,12 +262,12 @@ def test_each_edition_asks_with_its_own_prompt_and_schema():
     post = Recorder(llm_output())
     i = day_input([etf_row("TEST01", "1.00"), etf_row("TEST02", "2.00")])
     DailyLlmWriter(post).write(i, build_sections(i))
-    assert post.calls == [(SYSTEM_PROMPT_POST_CLOSE, OUTPUT_SCHEMA_POST_CLOSE)]
+    assert post.calls == [(SYSTEM_PROMPT_POST_CLOSE, SHARED_SCHEMA_POST_CLOSE)]
     morning = Recorder(json.dumps({"points": [], "insufficientEvidence": True}))
     m = DailyInput("job", "morning", AT - timedelta(days=1), AT, (etf_row("TEST01", "1.00"),), False, (), (), (),
                    False)
     DailyLlmWriter(morning).write(m, build_sections(m))
-    assert morning.calls == [(SYSTEM_PROMPT, OUTPUT_SCHEMA_MORNING)]
+    assert morning.calls == [(SYSTEM_PROMPT, SHARED_SCHEMA_MORNING)]
 
 
 # ---- 거부하고 다시 쓰게 함 ----
@@ -679,6 +684,7 @@ def test_a_reason_can_cite_the_exchange_rate_and_its_source_line_shows_the_usd_k
     i = day_input([etf_row("TEST01", "1.00")], background=fx_and_index_background())
     sections = build_sections(i)
     out = json.dumps({"summary": ["가입니다.", "나입니다."], "notables": [], "insufficientEvidence": False,
+                      "fxIssue": {**ISSUE_CELL, "refs": ["B1"]}, "rateIssue": {**ISSUE_CELL, "refs": ["B1"]},
                       "etfs": [{"symbol": "TEST01", "reason": "미국 지수가 오르고 환율이 내린 흐름이 영향을 줬을 수 있습니다.",
                                 "refs": ["B1", "B2"], "weak": False, "shortfall": ""}]}, ensure_ascii=False)
     result = DailyLlmWriter(Sequence(out)).write(i, sections)

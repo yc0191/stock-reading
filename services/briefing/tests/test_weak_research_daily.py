@@ -22,6 +22,8 @@ from contracts import validate, validate_payload
 from fake_news import answer_news
 from fake_job_log import FakeJobLog
 from test_daily_jobs import (
+    ISSUE_CELL,
+    KR_NOT_FOUND,
     MORNING_AT,
     MORNING_JOB,
     POST_CLOSE_AT,
@@ -89,7 +91,8 @@ class DailyLlm(FakeLlm):
         given = data.pop("etfs", [])
         etfs = [{**(given[n] if n < len(given) else strong), "symbol": e["symbol"]}
                 for n, e in enumerate(user["outlookEtfs"])]
-        return json.dumps({**data, "etfs": etfs, "fxIssue": issue, "rateIssue": issue}, ensure_ascii=False)
+        return json.dumps({**data, "etfs": etfs, "fxIssue": issue, "rateIssue": issue,
+                           "krPrevIssue": KR_NOT_FOUND}, ensure_ascii=False)
 
     @staticmethod
     def _post_close(data, user):
@@ -106,7 +109,8 @@ class DailyLlm(FakeLlm):
         etfs += [{"symbol": e["symbol"], "reason": "시장 흐름과 함께 움직였을 수 있습니다.", "refs": [e["ref"]],
                   "weak": False, "shortfall": ""} for e in day[len(etfs):]]
         return json.dumps({"summary": ["첫째 줄입니다.", "둘째 줄입니다."], "etfs": etfs, "notables": notables,
-                           "insufficientEvidence": False}, ensure_ascii=False)
+                           "fxIssue": ISSUE_CELL, "rateIssue": ISSUE_CELL, "insufficientEvidence": False},
+                          ensure_ascii=False)
 
 
 class DailyFlow:
@@ -312,9 +316,9 @@ def test_a_rewritten_morning_outlook_leaves_its_new_direction_in_the_outlook_rec
                                           ensure_ascii=False), rewritten]
     flow.query_llm.outputs = [queries(*QUERIES)]
     flow.to_first_report()
-    # 문장 번호: 밤사이 이슈 1, 환율 2, 금리 3, 첫 ETF 예상 4.
-    flow.complete(flow.rid(4))
-    flow.stable([in_range(flow)], flow.rid(4))
+    # 문장 번호: 밤사이 이슈 1, 전 거래일 한국 증시 2, 환율 3, 금리 4, 첫 ETF 예상 5.
+    flow.complete(flow.rid(5))
+    flow.stable([in_range(flow)], flow.rid(5))
 
     (event,) = flow.published()
     (entry,) = flow.records.of_type(EntryType.ETF_OUTLOOK)

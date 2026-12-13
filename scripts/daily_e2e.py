@@ -227,8 +227,10 @@ def fake_llm_output(user: str) -> str:
                   "rateIssue": {"statement": FAKE_RATE_ISSUE, "refs": [], "weak": True,
                                 "shortfall": "금리를 다룬 기사가 더 있어야 합니다."},
                   "insufficientEvidence": False}
-        if fx_refs:
-            output["fxIssue"] = {"statement": FAKE_STATEMENT, "refs": fx_refs, "weak": False, "shortfall": ""}
+        # 첫 작성이 이슈 칸을 빼면 거부하므로 환율 근거가 없어도 칸은 낸다(근거 없으면 근거 약함).
+        output["fxIssue"] = ({"statement": FAKE_STATEMENT, "refs": fx_refs, "weak": False, "shortfall": ""} if fx_refs else
+                             {"statement": FAKE_STATEMENT, "refs": [], "weak": True,
+                              "shortfall": "환율을 다룬 자료가 더 있어야 합니다."})
         # 같은 날 아침 예상이 있어 코드가 대조한 ETF(입력의 reviewEtfs)마다 이유 한 줄을 쓴다. 근거는 그 ETF의 하루 등락 번호다.
         day_ref = {e["symbol"]: e["ref"] for e in days}
         output["reviews"] = [{"symbol": r["symbol"], "reason": FAKE_STATEMENT, "refs": [day_ref[r["symbol"]]],
@@ -246,6 +248,7 @@ def fake_llm_output(user: str) -> str:
         output["fxIssue"] = {"statement": FAKE_STATEMENT, "refs": [refs[0]], "weak": False, "shortfall": ""}
         output["rateIssue"] = {"statement": FAKE_RATE_ISSUE, "refs": [], "weak": True,
                                "shortfall": "금리를 다룬 기사가 더 있어야 합니다."}
+        output["krPrevIssue"] = {"statement": FAKE_STATEMENT, "refs": [refs[0]], "weak": False, "shortfall": ""}
     return json.dumps(output, ensure_ascii=False)
 
 
