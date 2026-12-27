@@ -116,6 +116,16 @@ def test_an_other_issue_needs_a_ref_from_the_list(bad, reason):
         parse(reply([etf_item("TEST01"), etf_item("TEST02")], otherIssues=[bad]))
 
 
+def test_an_outlook_may_cite_only_the_refs_given_for_its_own_etf():
+    # B2는 입력에 있는 번호지만 TEST02의 자료라 TEST01 예상은 인용할 수 없다(#137).
+    etf_refs = {"TEST01": frozenset({"B1"}), "TEST02": frozenset({"B1", "B2"})}
+    ok = reply([etf_item("TEST01"), etf_item("TEST02", refs=("B2",))])
+    assert parse_morning_output(ok, ALLOWED, frozenset(), SYMBOLS, frozenset(), etf_refs).outlooks[1].refs == ("B2",)
+    with pytest.raises(InvalidDailyOutput, match="were not given"):
+        parse_morning_output(reply([etf_item("TEST01", refs=("B2",)), etf_item("TEST02")]), ALLOWED, frozenset(),
+                             SYMBOLS, frozenset(), etf_refs)
+
+
 @pytest.mark.parametrize("field", ["points", "fxIssue", "otherIssues"])
 def test_an_etf_name_in_a_sentence_every_member_gets_is_rejected_but_not_in_an_etf_reason(field):
     named = {"statement": "TEST ETF ONE이 오를 수 있습니다.", "refs": ["B1"], "weak": False, "shortfall": ""}

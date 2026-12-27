@@ -47,6 +47,7 @@ from briefing.daily_sections import (
     NO_RELATED_LABEL,
     Section,
     WEEKDAYS,
+    etf_allowed_refs,
     _at,
     _rate,
     _short,
@@ -60,7 +61,9 @@ from briefing.daily_output import (
     POINT_ETF,
     POINT_FX,
     POINT_KR_PREV,
+    POINT_OUTLOOK,
     POINT_RATE,
+    POINT_REVIEW,
     Point,
     _repeat_error,
     member_repeat_reason,
@@ -405,6 +408,31 @@ class PointsRewrite:
         return {no: point for c in self.calls for no, point in c.accepted}
 
 
+ETF_SENTENCE_KINDS = (POINT_ETF, POINT_OUTLOOK, POINT_REVIEW)
+
+
+def _etf_refs(i: DailyInput, sections: tuple[Section, ...]) -> dict[str, frozenset[str]]:
+    """ETF마다 그 ETF의 문장이 인용할 수 있는 근거 번호. 첫 작성·보고서 전체 다시 쓰기에는 문장별 재검색 짝이 없어
+    sections에 있는 재검색 기사를 모두 남긴다(문장·묶음 다시 쓰기는 `_allowed_for`가 그 문장 몫으로 좁힌다)."""
+    research = frozenset(e.ref for s in sections if s.name == ITEM_RESEARCH for e in s.entries)
+    return {e.symbol: etf_allowed_refs(sections, e.symbol, _held_tickers(e), research) for e in i.etfs or ()}
+
+
+def _held_tickers(etf: Any) -> frozenset[str]:
+    """그 ETF가 담은 미국 구성 종목 티커."""
+    return frozenset(etf.tickers) | (etf.etf.us_tickers() if etf.etf is not None else frozenset())
+
+
+def _allowed_for(i: DailyInput, current: Point, sections: tuple[Section, ...], allowed: frozenset[str],
+                 new_refs: tuple[str, ...]) -> frozenset[str]:
+    """다시 쓸 문장의 허용 번호. ETF 문장이면 그 ETF의 번호로 좁히고, 재검색 기사는 그 문장을 위해 찾은 것(new_refs)만 남긴다."""
+    if current.kind in ETF_SENTENCE_KINDS and current.symbol:
+        etf = next((e for e in i.etfs or () if e.symbol == current.symbol), None)
+        return etf_allowed_refs(sections, current.symbol, _held_tickers(etf) if etf is not None else frozenset(),
+                                frozenset(new_refs))
+    return allowed
+
+
 def _etfs_with_day(i: DailyInput) -> frozenset[str]:
     """이유를 써야 하는 ETF. 하루 등락이 없는 ETF는 코드가 자료 없음 줄로 쓴다."""
     return frozenset(e.symbol for e in i.etfs or () if e.has_day())
@@ -430,6 +458,15 @@ def _issues_by_etf(i: DailyInput) -> dict[str, tuple[MemberIssue, ...]]:
 def summary_banned_names(i: DailyInput) -> frozenset[str]:
     """요약에 쓰면 안 되는 ETF 이름과 종목코드. 한 글자 이름은 일반 낱말과 겹쳐 뺀다."""
     return frozenset(n for etf in i.etfs or () for n in (etf.symbol, etf.label()) if len(n) >= 2)
+
+
+def _with_rejection(addendum: str, rejected: list[LlmAttempt]) -> str:
+    """앞 시도 중 가장 최근에 검사에서 거부된 이유를 덧붙임 끝에 붙인다. 같은 실수를 되풀이하지 않게 알리려는 것이다.
+    호출 실패는 출력 내용의 잘못이 아니므로 건너뛰고 그 앞의 거부를 찾는다. 덧붙임만 바뀌어 캐시되는 앞부분은 그대로다."""
+    last = next((a for a in reversed(rejected) if a.error_type == InvalidDailyOutput.__name__), None)
+    if last is None:
+        return addendum
+    return f"{addendum}\n\n앞 시도의 출력은 다음 이유로 거부됐습니다. 같은 실수를 하지 말고 다시 냅니다: {last.reason}"
 
 
 @dataclass(frozen=True)
@@ -459,13 +496,13 @@ class DailyLlmWriter:
             raw: str | None = None
             usage: LlmUsage | None = None
             try:
-                reply = self.client.complete(prompt, user, schema)
+                reply = self.client.complete(prompt, user, schema, _with_rejection("", rejected))
                 raw, usage = reply.text, reply.usage
                 output = parse_post_close_output(raw, allowed, tickers, _etfs_with_day(i), _issues_by_etf(i),
                                                  bool(i.notables), _reviews_to_explain(i),
-                                                 summary_banned_names(i)) \
+                                                 summary_banned_names(i), _etf_refs(i, sections)) \
                     if post_close else parse_morning_output(raw, allowed, tickers, _etfs_to_forecast(i),
-                                                            summary_banned_names(i))
+                                                            summary_banned_names(i), _etf_refs(i, sections))
             except (LlmCallError, InvalidDailyOutput) as error:
                 rejected.append(LlmAttempt(attempt, type(error).__name__, str(error), user, raw,
                                             attempt_usage(usage, error)))
@@ -500,9 +537,9 @@ class DailyLlmWriter:
             raw: str | None = None
             usage: LlmUsage | None = None
             try:
-                reply = self.client.complete(system, user, schema, addendum)
+                reply = self.client.complete(system, user, schema, _with_rejection(addendum, rejected))
                 raw, usage = reply.text, reply.usage
-                point = self._checked_point(i, current, raw, allowed, tickers)
+                point = self._checked_point(i, current, raw, _allowed_for(i, current, sections, allowed, new_refs), tickers)
             except (LlmCallError, InvalidDailyOutput) as error:
                 rejected.append(LlmAttempt(attempt, type(error).__name__, str(error), user, raw,
                                             attempt_usage(usage, error)))
@@ -573,10 +610,18 @@ class DailyLlmWriter:
                 for request, item in zip(remaining, items["points"]):
                     try:
                         single = json.dumps({"points": [item], "insufficientEvidence": False}, ensure_ascii=False)
-                        point = self._checked_point(i, request.current, single, allowed, tickers)
+                        # 묶음 안 재검색 기사는 일단 모두 허용해 형식 검사를 통과시키고, 아래에서 문장별로 가른다
+                        # (다른 문장이 이미 인용했으면 그 사유가 먼저 나가도록).
+                        point = self._checked_point(i, request.current, single,
+                                                    _allowed_for(i, request.current, sections, allowed, tuple(new_refs)),
+                                                    tickers)
                         repeated = [ref for ref in point.refs if ref in claimed and ref in new_refs]
                         if repeated:
                             raise InvalidDailyOutput(f"article already cited by another sentence: {', '.join(repeated)}")
+                        foreign = [ref for ref in point.refs if ref in new_refs and ref not in request.new_refs]
+                        if foreign and request.current.kind in ETF_SENTENCE_KINDS and request.current.symbol:
+                            raise InvalidDailyOutput(
+                                f"article found for another sentence: {', '.join(foreign)}")
                         accepted.append((request.no, point))
                         claimed.extend(ref for ref in point.refs if ref in new_refs and ref not in claimed)
                     except InvalidDailyOutput as error:

@@ -146,11 +146,13 @@ def _parse_points(data: dict[str, Any], allowed_refs: frozenset[str], tickers: r
 
 
 def parse_morning_output(text: str, allowed_refs: frozenset[str], forbidden_tickers: frozenset[str],
-                         required_etfs: frozenset[str], etf_names: frozenset[str] = frozenset()) -> DailyOutput:
+                         required_etfs: frozenset[str], etf_names: frozenset[str] = frozenset(),
+                         etf_refs: Mapping[str, frozenset[str]] | None = None) -> DailyOutput:
     """아침 판 LLM 응답을 검증한다. 밤사이 이슈 문장(points)은 parse_output과 같은 검사이고, 더해 ETF별 예상(etfs)이 빠지거나
     겹치거나 모르는 ETF이거나, 방향이 목록 밖이거나, 방향을 정하고도 근거 번호가 없거나(근거 약한 '예상 어려움'만 번호 없이 둘 수 있다),
     근거 번호 없는 예상이 근거 약함이 아니면 InvalidDailyOutput. 근거 부족이면 문장을 쓰지 않으므로 이슈 칸과 etfs는 보지 않는다.
-    밤사이 이슈·환율·금리·그 밖의 이슈는 멤버 모두에게 같은 글이라 ETF 이름·종목코드(etf_names)가 들어 있으면 거부한다."""
+    밤사이 이슈·환율·금리·그 밖의 이슈는 멤버 모두에게 같은 글이라 ETF 이름·종목코드(etf_names)가 들어 있으면 거부한다.
+    ETF 예상은 etf_refs에 있는 그 ETF의 근거 번호만 인용할 수 있다(없는 ETF는 allowed_refs 전체)."""
     tickers = ticker_pattern(forbidden_tickers)
     data = parse_output_object(text, "points", InvalidDailyOutput)
     points = _parse_points(data, allowed_refs, tickers, False)
@@ -173,7 +175,8 @@ def parse_morning_output(text: str, allowed_refs: frozenset[str], forbidden_tick
             raise InvalidDailyOutput("etf direction is not one of the allowed values")
         reason = output_sentence(item, "reason", "etf", InvalidDailyOutput)
         no_refs = item.get("refs") == []
-        refs = () if no_refs else output_cited_refs(item, "refs", "etf", allowed_refs, InvalidDailyOutput)
+        refs = () if no_refs else output_cited_refs(item, "refs", "etf", _etf_allowed(etf_refs, symbol, allowed_refs),
+                                                    InvalidDailyOutput)
         check_no_ticker(reason, tickers, "etf", InvalidDailyOutput)
         shortfall = output_weak_shortfall(item, "etf", InvalidDailyOutput)
         if shortfall is not None:
@@ -248,12 +251,14 @@ def parse_post_close_output(text: str, allowed_refs: frozenset[str], forbidden_t
                             member_issues: Mapping[str, tuple[MemberIssue, ...]],
                             notables_given: bool = True,
                             required_reviews: frozenset[str] = frozenset(),
-                            etf_names: frozenset[str] = frozenset()) -> DailyOutput:
+                            etf_names: frozenset[str] = frozenset(),
+                            etf_refs: Mapping[str, frozenset[str]] | None = None) -> DailyOutput:
     """마감 후 판 LLM 응답을 검증한다. 아침 판 검사(형식, 목록 밖 근거 번호, 티커)에 더해 요약이 2줄이 아니거나,
     등락 자료가 있는 ETF가 빠지거나 겹치거나 모르는 ETF가 있거나, 이유가 '↳' 줄을 되풀이하면 InvalidDailyOutput.
     눈에 띄는 점 후보가 없는데(notables_given=False) 쓴 눈에 띄는 점은 버린다.
     아침 예상을 대조할 ETF(required_reviews)는 대조 이유(reviews)가 빠지거나 겹치면 거부하고, 대조할 ETF가 아닌 항목은 버린다.
-    요약은 멤버 모두에게 같은 글이라 ETF 이름·종목코드(etf_names)가 들어 있으면 거부한다(다른 멤버가 가진 ETF가 드러나지 않게)."""
+    요약은 멤버 모두에게 같은 글이라 ETF 이름·종목코드(etf_names)가 들어 있으면 거부한다(다른 멤버가 가진 ETF가 드러나지 않게).
+    ETF 이유와 대조 이유는 etf_refs에 있는 그 ETF의 근거 번호만 인용할 수 있다(없는 ETF는 allowed_refs 전체)."""
     tickers = ticker_pattern(forbidden_tickers)
     data = parse_output_object(text, "etfs", InvalidDailyOutput)
     summary_raw, notables_raw = data.get("summary"), data.get("notables")
@@ -282,7 +287,8 @@ def parse_post_close_output(text: str, allowed_refs: frozenset[str], forbidden_t
         reason = output_sentence(item, "reason", "etf", InvalidDailyOutput)
         # 이유를 찾지 못한 ETF는 근거 없이 둔다. 자기 일봉을 붙이면 근거가 있는 것처럼 보인다. 대신 근거 약함이어야 한다.
         no_refs = item.get("refs") == []
-        refs = () if no_refs else output_cited_refs(item, "refs", "etf", allowed_refs, InvalidDailyOutput)
+        refs = () if no_refs else output_cited_refs(item, "refs", "etf", _etf_allowed(etf_refs, symbol, allowed_refs),
+                                                    InvalidDailyOutput)
         check_no_ticker(reason, tickers, "etf", InvalidDailyOutput)
         repeated = member_repeat_reason(reason, member_issues.get(symbol, ()))
         if repeated is not None:
@@ -312,7 +318,7 @@ def parse_post_close_output(text: str, allowed_refs: frozenset[str], forbidden_t
         raise InvalidDailyOutput(f"{len(required_etfs - seen)} etf(s) with a daily move have no reason")
     if len(summary) != SUMMARY_LINES:
         raise InvalidDailyOutput(f"summary must have {SUMMARY_LINES} lines")
-    reviews = _parse_reviews(data.get("reviews"), allowed_refs, tickers, required_reviews)
+    reviews = _parse_reviews(data.get("reviews"), allowed_refs, tickers, required_reviews, etf_refs)
     return DailyOutput(tuple(etf_points) + tuple(notable_points), False, tuple(summary), tuple(issue_points),
                        reviews=reviews)
 
@@ -325,7 +331,7 @@ def _require_issue_keys(data: dict[str, Any], keys: tuple[tuple[str, str], ...])
 
 
 def _parse_reviews(raw_reviews: Any, allowed_refs: frozenset[str], tickers: re.Pattern[str] | None,
-                   required: frozenset[str]) -> tuple[Point, ...]:
+                   required: frozenset[str], etf_refs: Mapping[str, frozenset[str]] | None = None) -> tuple[Point, ...]:
     """아침 예상 대조 이유. 대조할 ETF마다 정확히 하나이고, 이유를 찾지 못한 문장만 근거 번호 없이 둔다(근거 약함 표시 필요)."""
     if not required:
         # 대조할 ETF가 없는데 쓴 문장을 거부하면 멀쩡한 본문까지 버리게 되므로 버리기만 한다.
@@ -343,7 +349,8 @@ def _parse_reviews(raw_reviews: Any, allowed_refs: frozenset[str], tickers: re.P
         seen.add(symbol)
         reason = output_sentence(item, "reason", "review", InvalidDailyOutput)
         no_refs = item.get("refs") == []
-        refs = () if no_refs else output_cited_refs(item, "refs", "review", allowed_refs, InvalidDailyOutput)
+        refs = () if no_refs else output_cited_refs(item, "refs", "review", _etf_allowed(etf_refs, symbol, allowed_refs),
+                                                    InvalidDailyOutput)
         check_no_ticker(reason, tickers, "review", InvalidDailyOutput)
         shortfall = output_weak_shortfall(item, "review", InvalidDailyOutput)
         if shortfall is not None:
@@ -370,6 +377,11 @@ def _parse_issue(raw: Any, key: str, kind: str, allowed_refs: frozenset[str],
     elif no_refs:
         raise InvalidDailyOutput(f"{key} cites no refs but is not marked weak")
     return Point(statement, refs, shortfall, kind)
+
+
+def _etf_allowed(etf_refs: Mapping[str, frozenset[str]] | None, symbol: str,
+                 allowed_refs: frozenset[str]) -> frozenset[str]:
+    return allowed_refs if etf_refs is None else etf_refs.get(symbol, allowed_refs)
 
 
 def mentions_any(text: str, names: frozenset[str]) -> bool:

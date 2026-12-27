@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import uuid
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -124,6 +125,27 @@ def _drop_same_event(articles: tuple[Article, ...], settings: CoreSettings,
     return ([a for n, a in enumerate(articles) if n in keep], [a for n, a in enumerate(articles) if n not in keep])
 
 
+def _terms(*texts: str | None) -> set[str]:
+    """검색어에서 두 글자 이상 낱말을 뽑는다. 문장부호는 없애고 소문자로 맞춘다.
+
+    한글 낱말만 끝 글자 하나(조사일 수 있음)를 떼고, 영문·숫자 낱말은 그대로 둔다.
+    """
+    words = {w for t in texts if t for w in re.findall(r"[0-9a-z가-힣]+", t.lower())}
+    return {w[:-1] if len(w) >= 3 and re.fullmatch(r"[가-힣]+", w) else w for w in words if len(w) >= 2}
+
+
+def _rank_by_relevance(articles: list[Article], terms: set[str]) -> tuple[list[Article], list[Article]]:
+    """낱말과 겹치는 기사를 겹침이 많은 순(같으면 찾은 순서)으로 앞에 두고, 하나도 안 겹치는 기사를 따로 돌려준다.
+
+    겹치는 기사가 하나도 없으면 관련도를 판단할 수 없으므로 거르지 않고 찾은 순서를 그대로 둔다.
+    """
+    scores = [sum(t in f"{a.title} {a.summary}".lower() for t in terms) for a in articles]
+    if not any(scores):
+        return list(articles), []
+    ranked = sorted(range(len(articles)), key=lambda n: -scores[n])
+    return [articles[n] for n in ranked if scores[n]], [articles[n] for n in range(len(articles)) if not scores[n]]
+
+
 def _query_key(query: str) -> str:
     """같은 검색어인지 볼 때 띄어쓰기 차이는 무시한다."""
     return " ".join(query.split())
@@ -155,6 +177,8 @@ class _Run:
     research_articles: list[Article] = field(default_factory=list)
     # 이 작업에서 이미 검색한 검색어. 같은 검색어로 다시 찾으면 새 기사 없이 하루 호출 수만 쓴다.
     used_queries: set[str] = field(default_factory=set)
+    # 재검색 작업 id -> 그 재검색에 쓴 검색어. 받은 기사를 관련도로 고를 때 쓴다.
+    queries_by_id: dict[str, tuple[str, ...]] = field(default_factory=dict)
     # 묶어 다시 쓰는 어댑터에서, 기사는 도착했지만 같은 라운드의 다른 재검색이 끝나기를 기다리는 문장
     pending: list[RewriteItem] = field(default_factory=list)
 
@@ -234,6 +258,7 @@ class SentenceResearch:
                 self._note(run, no, state.rounds, ResearchStep.QUERY, ResearchReason.NO_QUERIES, now)
             return
         run.used_queries.update(found)
+        run.queries_by_id[research_id] = found
         if self.research.start(target, found, now):
             run.requests += 1
             run.inflight[research_id] = no
@@ -266,9 +291,12 @@ class SentenceResearch:
         limit = run.adapter.research_article_limit()
         if limit is not None:
             # 다시 쓰기 입력에서만 뺀다. 받은 기사는 뉴스처리기에 원문 그대로 저장되어 있다.
-            # 이 재검색 안의 겹침뿐 아니라 이미 붙인 다른 문장의 재검색 기사와 겹치는 것도 뺀다.
+            # 이 재검색 안의 겹침뿐 아니라 이미 붙인 다른 문장의 재검색 기사와 겹치는 것도 뺀다(찾은 순서 첫 기사가 남는다).
             kept, same_event = _drop_same_event(fresh, self.settings, tuple(run.research_articles))
             dropped += [{**article_entry(a), "reason": "same_event"} for a in same_event]
+            # 뉴스처리기는 최신순으로 주므로 앞 N건만 자르면 무관한 최신 기사가 남는다. 자르기 전에 검색어와의 관련도로 거른다.
+            kept, irrelevant = _rank_by_relevance(kept, _terms(*run.queries_by_id.get(target.job_id, ())))
+            dropped += [{**article_entry(a), "reason": "irrelevant"} for a in irrelevant]
             dropped += [{**article_entry(a), "reason": "over_limit"} for a in kept[limit:]]
             fresh = tuple(kept[:limit])
         # 쓸 기사와, 뺀 기사를 이유와 함께 남긴다.

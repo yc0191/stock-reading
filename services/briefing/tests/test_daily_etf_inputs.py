@@ -243,7 +243,7 @@ def test_member_issues_and_candidates_reach_the_claude_input_without_tickers_in_
         answer_news(c, requests, POST_CLOSE_AT, filings=[FILING],
                     articles={"TEST02": [article("a-2", "TEST 기사", IN_RANGE)]})
     [issue] = item(llm, "미국 구성 종목 이슈")["entries"]
-    assert issue["etf"] == "TEST01" and issue["ticker"] == "TESTA" and issue["rate"] == "-3.50"
+    assert issue["etf"] == ["TEST01"] and issue["ticker"] == "TESTA" and issue["rate"] == "-3.50"
     assert issue["filingRefs"] == ["0000000001-26-000001"] and issue["ref"].startswith("M")
     candidates = llm_input(llm)["notableCandidates"]
     # 한 ETF의 구성 종목 이슈와 이유 없음은 후보가 아니라 ETF 줄과 결론 줄로 보인다.
