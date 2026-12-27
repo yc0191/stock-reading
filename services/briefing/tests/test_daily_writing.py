@@ -764,7 +764,9 @@ def test_a_daily_rewrite_sends_the_original_prompt_and_the_addendum_separately(e
 
     expected = (SYSTEM_PROMPT_POST_CLOSE, REWRITE_ADDENDUM_POST_CLOSE) if edition == "post-close" \
         else (SYSTEM_PROMPT, REWRITE_ADDENDUM)
-    assert set(split.calls) == {expected}
+    # 첫 시도는 기본 덧붙임 그대로이고, 거부된 뒤 다시 부를 때는 그 뒤에 거부 이유만 붙는다(지시문과 캐시 앞부분은 그대로).
+    assert split.calls[0] == expected
+    assert all(system == expected[0] and addendum.startswith(expected[1]) for system, addendum in split.calls)
 
 
 # ---- ETF 문장은 그 ETF의 근거 번호만 인용한다(#137) ----

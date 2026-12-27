@@ -369,3 +369,100 @@ def test_rewrite_tells_which_articles_other_sentences_already_cite():
     DailyLlmWriter(llm).rewrite_point(i, build_sections(i), current, 2, ("r1",), refs_cited_by_others(output, current))
     # 배경 자료(B1)는 여러 문장이 함께 써도 되므로 기사 번호만 알린다.
     assert llm.users[0]["rewrite"]["otherSentenceRefs"] == ["e1"]
+
+
+class AddendumCapture:
+    """부른 때마다 덧붙임을 기록하고 준비한 응답을 차례로 돌려주는 가짜 LLM."""
+
+    def __init__(self, *outputs):
+        self.outputs = list(outputs)
+        self.addenda = []
+
+    @as_reply
+    def complete(self, system, user, output_schema, addendum=""):
+        self.addenda.append(addendum)
+        return self.outputs.pop(0)
+
+
+def test_first_write_retry_tells_the_llm_why_the_previous_attempt_was_rejected():
+    i = daily_input()
+    bad = json.dumps({"points": [{"statement": "문장", "refs": ["Z1"]}], "insufficientEvidence": False})
+    llm = AddendumCapture(bad, morning_reply([{"statement": "미국 지수가 올랐을 수 있습니다.", "refs": ["B1"]}]))
+    result = DailyLlmWriter(llm, max_attempts=3).write(i, build_sections(i))
+    assert result.body is not None and len(result.rejected) == 1
+    # 첫 시도에는 이유 덧붙임이 없고, 두 번째 시도에는 앞 시도의 거부 문구가 들어간다.
+    assert llm.addenda[0] == ""
+    assert "ref(s) that were not given" in llm.addenda[1]
+
+
+def test_write_retry_does_not_repeat_an_api_failure_as_a_rejection_reason():
+    from briefing.llm import LlmCallError
+
+    class Flaky(AddendumCapture):
+        def complete(self, system, user, output_schema, addendum=""):
+            if not self.addenda:
+                self.addenda.append(addendum)
+                raise LlmCallError("LLM call failed: Timeout")
+            return super().complete(system, user, output_schema, addendum)
+
+    i = daily_input()
+    llm = Flaky(morning_reply([{"statement": "미국 지수가 올랐을 수 있습니다.", "refs": ["B1"]}]))
+    assert DailyLlmWriter(llm).write(i, build_sections(i)).body is not None
+    assert llm.addenda == ["", ""]
+
+
+def test_sentence_rewrite_retry_adds_the_rejection_reason_after_the_rewrite_addendum():
+    from briefing.daily_output import Point
+    from briefing.daily_prompts import REWRITE_ADDENDUM
+
+    i = with_articles(daily_input(), news("r1", "TEST 금리 소식", 30))
+    current = Point("약한 문장입니다.", ("B1",), "부족합니다")
+    bad = json.dumps({"points": [{"statement": "다시 쓴 문장입니다.", "refs": ["Z9"], "weak": False,
+                                  "shortfall": ""}], "insufficientEvidence": False}, ensure_ascii=False)
+    good = json.dumps({"points": [{"statement": "다시 쓴 문장입니다.", "refs": ["r1"], "weak": False,
+                                   "shortfall": ""}], "insufficientEvidence": False}, ensure_ascii=False)
+    llm = AddendumCapture(bad, good)
+    result = DailyLlmWriter(llm).rewrite_point(i, build_sections(i), current, 2, ("r1",))
+    assert result.point is not None
+    assert llm.addenda[0] == REWRITE_ADDENDUM
+    assert llm.addenda[1].startswith(REWRITE_ADDENDUM) and "ref(s) that were not given" in llm.addenda[1]
+
+
+def test_first_write_retry_after_an_api_failure_still_tells_the_last_rejection_reason():
+    from briefing.llm import LlmCallError
+
+    class RejectThenFail(AddendumCapture):
+        def complete(self, system, user, output_schema, addendum=""):
+            if len(self.addenda) == 1:
+                self.addenda.append(addendum)
+                raise LlmCallError("LLM call failed: Timeout")
+            return super().complete(system, user, output_schema, addendum)
+
+    i = daily_input()
+    bad = json.dumps({"points": [{"statement": "문장", "refs": ["Z1"]}], "insufficientEvidence": False})
+    llm = RejectThenFail(bad, morning_reply([{"statement": "미국 지수가 올랐을 수 있습니다.", "refs": ["B1"]}]))
+    assert DailyLlmWriter(llm, max_attempts=3).write(i, build_sections(i)).body is not None
+    # 둘째 시도는 호출 실패였어도 셋째 시도에는 가장 최근의 검사 거부 이유가 들어간다.
+    assert len(llm.addenda) == 3 and "ref(s) that were not given" in llm.addenda[2]
+
+
+def test_sentence_rewrite_retry_after_an_api_failure_still_tells_the_last_rejection_reason():
+    from briefing.daily_output import Point
+    from briefing.llm import LlmCallError
+
+    class RejectThenFail(AddendumCapture):
+        def complete(self, system, user, output_schema, addendum=""):
+            if len(self.addenda) == 1:
+                self.addenda.append(addendum)
+                raise LlmCallError("LLM call failed: Timeout")
+            return super().complete(system, user, output_schema, addendum)
+
+    i = with_articles(daily_input(), news("r1", "TEST 금리 소식", 30))
+    current = Point("약한 문장입니다.", ("B1",), "부족합니다")
+    bad = json.dumps({"points": [{"statement": "다시 쓴 문장입니다.", "refs": ["Z9"], "weak": False,
+                                  "shortfall": ""}], "insufficientEvidence": False}, ensure_ascii=False)
+    good = json.dumps({"points": [{"statement": "다시 쓴 문장입니다.", "refs": ["r1"], "weak": False,
+                                   "shortfall": ""}], "insufficientEvidence": False}, ensure_ascii=False)
+    llm = RejectThenFail(bad, good)
+    assert DailyLlmWriter(llm, max_attempts=3).rewrite_point(i, build_sections(i), current, 2, ("r1",)).point is not None
+    assert len(llm.addenda) == 3 and "ref(s) that were not given" in llm.addenda[2]

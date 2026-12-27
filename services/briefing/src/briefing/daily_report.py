@@ -460,6 +460,15 @@ def summary_banned_names(i: DailyInput) -> frozenset[str]:
     return frozenset(n for etf in i.etfs or () for n in (etf.symbol, etf.label()) if len(n) >= 2)
 
 
+def _with_rejection(addendum: str, rejected: list[LlmAttempt]) -> str:
+    """앞 시도 중 가장 최근에 검사에서 거부된 이유를 덧붙임 끝에 붙인다. 같은 실수를 되풀이하지 않게 알리려는 것이다.
+    호출 실패는 출력 내용의 잘못이 아니므로 건너뛰고 그 앞의 거부를 찾는다. 덧붙임만 바뀌어 캐시되는 앞부분은 그대로다."""
+    last = next((a for a in reversed(rejected) if a.error_type == InvalidDailyOutput.__name__), None)
+    if last is None:
+        return addendum
+    return f"{addendum}\n\n앞 시도의 출력은 다음 이유로 거부됐습니다. 같은 실수를 하지 말고 다시 냅니다: {last.reason}"
+
+
 @dataclass(frozen=True)
 class DailyLlmWriter:
     client: LlmClient
@@ -487,7 +496,7 @@ class DailyLlmWriter:
             raw: str | None = None
             usage: LlmUsage | None = None
             try:
-                reply = self.client.complete(prompt, user, schema)
+                reply = self.client.complete(prompt, user, schema, _with_rejection("", rejected))
                 raw, usage = reply.text, reply.usage
                 output = parse_post_close_output(raw, allowed, tickers, _etfs_with_day(i), _issues_by_etf(i),
                                                  bool(i.notables), _reviews_to_explain(i),
@@ -528,7 +537,7 @@ class DailyLlmWriter:
             raw: str | None = None
             usage: LlmUsage | None = None
             try:
-                reply = self.client.complete(system, user, schema, addendum)
+                reply = self.client.complete(system, user, schema, _with_rejection(addendum, rejected))
                 raw, usage = reply.text, reply.usage
                 point = self._checked_point(i, current, raw, _allowed_for(i, current, sections, allowed, new_refs), tickers)
             except (LlmCallError, InvalidDailyOutput) as error:
