@@ -1,6 +1,6 @@
 """README 구성도(docs/images/architecture-light.svg, -dark.svg)를 그린다. 실행: python3 docs/images/architecture.py docs/images
 
-서비스마다 하는 일, Kafka를 거쳐 서비스에서 서비스로 가는 핵심 이벤트, 브리핑이 근거를 묻는 내부 조회(HTTP)를 보여 준다
+서비스마다 하는 일, Kafka를 거쳐 서비스에서 서비스로 가는 핵심 이벤트, 브리핑이 근거를 묻는 내부 조회(HTTP), 운영 판정 확인기를 보여 준다
 (재검색, 수동 명령, 실패 알림 등은 뺌). 브리핑을 시세처리기와 뉴스처리기 사이에 두어 내부 조회 선이 Kafka 허브를 지나지 않게 한다.
 이벤트는 한글 이름으로 적고, 토픽 이름은 README의 순서도에 둔다. 이벤트 목록의 원본은 각 서비스의 Topics와 브리핑 main.py다.
 """
@@ -39,6 +39,10 @@ SERVICES = {
         "멤버별로 받는 사람 고름",
         "글자판 + HTML·차트 메일",
         "기본 드라이런, 주소 마스킹"]),
+    "checker": dict(title="확인기", lang="Python", logic=[
+        "이슈별 판정 지표 계산",
+        "다른 서비스 표는 읽기만",
+        "판정 결과 기록·전달"]),
 }
 
 
@@ -48,7 +52,7 @@ def chip_width(name):
 
 def svg(theme):
     c = THEMES[theme]
-    W, H = 1300, 770
+    W, H = 1600, 840
     out = []
     a = out.append
     a(f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" '
@@ -97,16 +101,17 @@ def svg(theme):
             text(x + 16, y + 60 + i * 24, "· " + line, 15)
 
     # 위: 수집기·발송기, 가운데: Kafka, 아래: 시세처리기·브리핑·뉴스처리기
-    TOP, TOP_H = 44, 128
-    BUS, BUS_H = 212, 176
-    LOW, LOW_H = 428, 128
+    TOP, TOP_H = 114, 128
+    BUS, BUS_H = 282, 176
+    LOW, LOW_H = 498, 128
     service("collector", 172, TOP, 430, TOP_H)
     service("notifier", 640, TOP, 320, TOP_H)
     service("market", 24, LOW, 370, LOW_H)
     service("briefing", 454, LOW, 402, LOW_H)
     service("news", 916, LOW, 360, LOW_H)
+    service("checker", 1316, LOW, 260, LOW_H)
 
-    a(f'<rect x="24" y="{BUS}" width="1252" height="{BUS_H}" rx="16" fill="{c["bus"]}" stroke="{c["busline"]}" stroke-width="2"/>')
+    a(f'<rect x="24" y="{BUS}" width="1552" height="{BUS_H}" rx="16" fill="{c["bus"]}" stroke="{c["busline"]}" stroke-width="2"/>')
     text(44, BUS + 32, "Kafka", 20, 700)
     text(44, BUS + 54, "이벤트 허브", 14, color=c["sub"])
 
@@ -132,8 +137,11 @@ def svg(theme):
     path([(790, low_t), (790, top_b)], "b")
     chip(790, lane3, "데일리 판", "b")
     # 수집기 → 뉴스처리기: 위쪽으로 돌아 오른쪽에서 허브를 지난다(다른 선과 겹치지 않게).
-    path([(560, TOP), (560, 20), (1200, 20), (1200, low_t)], "g")
+    path([(560, TOP), (560, TOP - 24), (1200, TOP - 24), (1200, low_t)], "g")
     chip(1200, lane2, "수집한 기사", "g")
+    # 수집기 → 확인기: 같은 판 시작 알림. 확인기는 이때 기준 파일의 지표를 잰다. 기사 선보다 바깥으로 돌아 겹치지 않게 한다.
+    path([(520, TOP), (520, TOP - 44), (1446, TOP - 44), (1446, low_t)], "b")
+    chip(1446, lane2, "판 자료 수집 끝", "b")
 
     # 내부 조회(HTTP): 브리핑이 시세처리기·뉴스처리기에 직접 묻는다. Kafka를 거치지 않는다.
     qy = LOW + 70
@@ -143,20 +151,26 @@ def svg(theme):
     text(886, qy - 9, "조회", 13, 600, color=c["purple"], anchor="middle")
 
     # 외부
-    ext(24, 64, 128, 88, "외부 API", "시세 · 뉴스 · 공시")
-    path([(152, 108), (172, 108)])
-    ext(990, 64, 140, 88, "이메일")
-    path([(960, 108), (990, 108)])
+    ext(24, 134, 128, 88, "외부 API", "시세 · 뉴스 · 공시")
+    path([(152, 178), (172, 178)])
+    ext(990, 134, 140, 88, "이메일")
+    path([(960, 178), (990, 178)])
+    # 수집기만 쓰는 캐시: 최근 뉴스 검색 결과를 다시 쓴다. 닿지 않아도 수집기는 그냥 검색한다.
+    ext(172, 14, 300, 52, "Redis · 최근 뉴스 검색 캐시")
+    path([(240, TOP), (240, 66)], head=False)
     LLM = LOW + LOW_H + 22
     ext(700, LLM, 156, 50, "Claude API")
     path([(778, LOW + LOW_H), (778, LLM)], dash=True)
+    # 확인기의 판정 결과: S3 결과 파일과 GitHub Actions 판정 호출(이슈 댓글·닫기)
+    ext(1396, LLM, 180, 50, "S3 · GitHub Actions")
+    path([(1486, LOW + LOW_H), (1486, LLM)])
 
     # 저장소
     DB = LLM + 72
-    a(f'<rect x="24" y="{DB}" width="1252" height="52" rx="10" fill="{c["db"]}" stroke="{c["dbline"]}" stroke-width="1.5"/>')
-    text(650, DB + 24, "PostgreSQL", 17, 600, anchor="middle")
-    text(650, DB + 43, "서비스별 스키마 · 종목·멤버 표는 필요한 서비스(수집기·발송기 포함)만 읽기 전용", 14, color=c["sub"], anchor="middle")
-    for x in (210, 560, 1096):
+    a(f'<rect x="24" y="{DB}" width="1552" height="52" rx="10" fill="{c["db"]}" stroke="{c["dbline"]}" stroke-width="1.5"/>')
+    text(800, DB + 24, "PostgreSQL", 17, 600, anchor="middle")
+    text(800, DB + 43, "서비스별 스키마 · 종목·멤버 표는 필요한 서비스(수집기·발송기 포함)만 읽기 전용", 14, color=c["sub"], anchor="middle")
+    for x in (210, 560, 1096, 1346):
         path([(x, LOW + LOW_H), (x, DB)], head=False)
 
     # 범례
