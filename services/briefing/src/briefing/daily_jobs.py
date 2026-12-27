@@ -29,7 +29,7 @@ from briefing.daily_members import (
 )
 from briefing.daily_morning import outlook_records
 from briefing.daily_inputs import EtfArticles, is_prev_close, member_issues, notable_candidates, prev_close_range
-from briefing.daily_relevance import split_related
+from briefing.daily_relevance import rank_by_relevance, split_related
 from briefing.evidence import MARKET_WIDE
 from briefing.daily_issue_notes import settle_rate_notes
 from briefing.daily_start import SEC_FILINGS_SOURCE, DailyStart
@@ -381,6 +381,7 @@ class DailyCore:
             job.excluded[EXCLUDED_UNRELATED] = job.excluded.get(EXCLUDED_UNRELATED, 0) + len(unrelated)
             # 실데이터에서 걸러낸 기사가 맞는지 볼 수 있게 제목을 작업 기록에 남긴다(로그 파일에는 쓰지 않는다).
             job.unrelated_titles.extend({"symbol": symbol, "title": a.title} for a in unrelated)
+        related = rank_by_relevance(etf.etf if etf is not None else None, related, self.settings)
         kept = tuple(related[:self.settings.etf_max_articles])
         job.news_cut += len(related) - len(kept)
         state.received, state.articles, state.truncated = True, kept, etf_part_full or len(kept) < len(related)
