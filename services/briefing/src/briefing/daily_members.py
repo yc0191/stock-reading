@@ -102,7 +102,7 @@ def _entry_key(entry: Entry) -> tuple | None:
     if entry.kind == KIND_US_CLOSE:
         return (KIND_US_CLOSE, llm.get("ticker"))
     if entry.kind == KIND_MEMBER:
-        return (KIND_MEMBER, llm.get("etf"), llm.get("ticker"))
+        return (KIND_MEMBER, llm.get("ticker"))
     return None
 
 

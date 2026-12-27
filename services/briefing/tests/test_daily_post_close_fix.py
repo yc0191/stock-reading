@@ -178,8 +178,8 @@ def test_a_rule_based_edition_counts_by_the_data_and_names_what_it_counted():
 
 # ---- 관계없는 기사 거르기 ----
 
-from briefing.config import DailySettings  # noqa: E402
-from briefing.daily_relevance import MIN_TERM_LENGTH, etf_terms, split_related  # noqa: E402
+from briefing.config import DEFAULT_DAILY_SETTINGS, DailySettings  # noqa: E402
+from briefing.daily_relevance import MIN_TERM_LENGTH, _term_groups, split_related  # noqa: E402
 from briefing.sources import Article, EtfInfo, EtfMember  # noqa: E402
 
 IN_RANGE = "2026-10-20T10:00:00+09:00"
@@ -187,15 +187,31 @@ INFO = EtfInfo((EtfMember("US", "TESTA", 1, "TEST CORP A", "12.5"), EtfMember("K
                False, "TEST ETF ONE", "TEST INDEX ONE", "TEST SECTOR")
 
 
+def etf_terms(info, settings=DEFAULT_DAILY_SETTINGS):
+    """비교어 전체(이름·추종 대상 비교어 뒤에 구성 종목 이름 비교어)."""
+    own, members = _term_groups(info, settings)
+    return own + members
+
+
 def news(title, summary="FAKE 요약입니다."):
     return Article("a-" + title[:3], title, summary, PRE_OPEN_AT, "TEST 신문", "https://example.test/a")
 
 
-def test_an_article_naming_the_etf_its_index_or_a_member_is_kept_in_title_or_summary():
+def test_an_article_naming_the_etf_or_its_index_in_title_or_summary_or_a_member_in_the_title_is_kept():
     articles = (news("TEST ETF ONE 거래 동향"), news("FAKE 흐름", "TEST INDEX ONE 관련 흐름입니다."),
-                news("TEST CORP A 신제품 공개"), news("FAKE 둘째", "오늘 TEST 국내 B 가 올랐습니다."))
+                news("TEST CORP A 신제품 공개"), news("TEST 국내 B 급등", "FAKE 요약입니다."))
     kept, dropped = split_related(INFO, articles)
     assert kept == articles and dropped == ()
+
+
+def test_an_article_naming_a_member_only_in_the_summary_is_dropped():
+    # 다른 나라 증시 마감 기사의 한 절에 종목 이름이 스친 기사가 그 ETF의 기사로 들어오던 문제(#137)
+    stray = news("FAKE 국내 증시 마감", "코스피가 올랐고 TEST CORP A 도 상승했습니다.")
+    kept, dropped = split_related(INFO, (stray,))
+    assert kept == () and dropped == (stray,)
+    # ETF 이름·추종 대상은 요약에만 있어도 관련으로 본다.
+    own = news("FAKE 흐름", "TEST ETF ONE 관련 흐름입니다.")
+    assert split_related(INFO, (own,)) == ((own,), ())
 
 
 def test_an_article_naming_none_of_them_is_dropped_and_counted_and_the_order_stays():
@@ -328,6 +344,20 @@ def test_unrelated_articles_do_not_take_one_of_the_five_places():
     llm, _, _ = run_with_articles(rows, {"TEST01": articles})
     sent = llm.calls[0][1]
     assert "TEST ETF TEST01 거래 동향" in sent and "FAKE 관계없는" not in sent
+
+
+def test_an_older_article_naming_the_etf_beats_newer_ones_that_only_name_a_member_for_the_five_places():
+    # 최신 5건만 남기면 구성 종목 이름만 걸친 새 기사가 ETF 이름을 부른 오래된 기사를 밀어내던 문제(#138)
+    rows = [info_row("TEST01")]
+    topics = ("신제품 공개", "세미나 개최", "후원 행사", "채용 공고", "공장 증설")
+    newer = [{**raw_article(f"n-{n}", f"TEST CORP TEST01 {topic}"), "publishedAt": f"2026-10-20T1{n + 1}:00:00+09:00"}
+             for n, topic in enumerate(topics)]
+    older = {**raw_article("o-1", "TEST ETF TEST01 가격 흐름 분석"), "publishedAt": "2026-10-20T09:00:00+09:00"}
+    llm, _, _ = run_with_articles(rows, {"TEST01": [*newer, older]})
+    titles = [e["title"] for e in _entries_of(llm.calls[0][1]) if e["etf"] == ["TEST01"]]
+    assert len(titles) == DailySettings().etf_max_articles
+    assert "TEST ETF TEST01 가격 흐름 분석" in titles
+    assert "TEST CORP TEST01 신제품 공개" not in titles  # 가장 오래된 낮은 관련도 기사가 밀려난다
 
 
 def test_market_wide_articles_do_not_take_etf_places_and_are_capped_at_the_market_setting():
@@ -701,3 +731,62 @@ def test_both_edition_prompts_carry_the_mail_polish_rules(rule):
     from briefing.daily_prompts import SYSTEM_PROMPT
 
     assert rule in SYSTEM_PROMPT and rule in SYSTEM_PROMPT_POST_CLOSE
+
+
+def test_ranking_by_relevance_is_stable_within_a_tier_and_keeps_everything_when_there_are_no_etf_names():
+    from briefing.daily_relevance import rank_by_relevance
+    member_new, member_old = news("TEST CORP A 신제품"), news("TEST CORP A 세미나")
+    in_summary, in_title = news("FAKE 흐름", "TEST ETF ONE 관련"), news("TEST ETF ONE 거래 동향")
+    ranked = rank_by_relevance(INFO, (member_new, in_summary, member_old, in_title))
+    assert ranked == (in_title, in_summary, member_new, member_old)
+    plain = (member_new, in_title)
+    assert rank_by_relevance(None, plain) == plain
+
+
+_METAL = EtfInfo((), False, "ZZZ 철현물상품", "철 현물 가격", None)
+
+
+def test_price_articles_naming_the_asset_in_the_title_come_before_newer_promotions_that_name_the_etf_only_in_the_summary():
+    from briefing.daily_relevance import rank_by_relevance
+    promos = [news(f"FAKE 운용사 세미나 {n}", "ZZZ 철현물상품 홍보") for n in range(7)]
+    prices = [news("철값 급등세 이어져"), news("철빛 랠리 속 철 현물 ETF 눈길")]
+    ranked = rank_by_relevance(_METAL, (*promos, *prices))
+    assert set(ranked[:2]) == set(prices)
+    assert ranked[2:] == tuple(promos)  # 같은 단계 안에서는 들어온 순서를 그대로 둔다
+
+
+@pytest.mark.parametrize("title", ["철강 업황 점검", "철분 보충 식품 출시", "철학 강연 안내"])
+def test_a_one_character_topic_word_inside_a_longer_word_does_not_lift_an_article(title):
+    from briefing.daily_relevance import rank_by_relevance
+    promo = news("FAKE 운용사 세미나", "ZZZ 철현물상품 홍보")
+    assert rank_by_relevance(_METAL, (news(title, "ZZZ 철현물상품 언급"), promo))[0].title == title
+    ranked = rank_by_relevance(_METAL, (promo, news(title, "FAKE 요약"), news("철값 하락")))
+    assert [a.title for a in ranked] == ["철값 하락", promo.title, title]
+
+
+def test_the_topic_words_leave_out_common_words_numbers_and_country_names():
+    from briefing.daily_relevance import _topic_terms
+    info = EtfInfo((), False, "ZZZ 테스트", "미국 가격 지수 500 구리 현물", None)
+    assert _topic_terms(info, DEFAULT_DAILY_SETTINGS) == (("구리", "현물"), ())
+
+
+def test_a_topic_word_that_is_also_in_a_member_name_is_left_out():
+    from briefing.daily_relevance import _topic_terms
+    info = EtfInfo((EtfMember("US", "TESTA", 1, "ZZZ 구리 광산", "1.0"),), False, "ZZZ 테스트", "구리 현물", None)
+    assert _topic_terms(info, DEFAULT_DAILY_SETTINGS) == (("현물",), ())
+
+
+def test_short_mixed_script_words_and_words_starting_with_a_digit_are_not_topic_words():
+    from briefing.daily_relevance import _topic_terms
+    for tracks, kept in (("TEST200 TR", ("test200",)), ("TEST국채 10년", ("test국채",))):
+        info = EtfInfo((), False, "ZZZ 테스트", tracks, None)
+        assert _topic_terms(info, DEFAULT_DAILY_SETTINGS) == (kept, ())
+
+
+@pytest.mark.parametrize("tracks,title", [("TEST200 TR", "TRUMP 관세 발언 이어져"), ("TEST국채 10년", "FAKE 10년 만에 최고치")])
+def test_an_article_sharing_only_such_a_word_with_the_tracked_target_does_not_reach_the_title_topic_tier(tracks, title):
+    from briefing.daily_relevance import rank_by_relevance
+    info = EtfInfo((), False, "ZZZ 테스트", tracks, None)
+    summary_hit = news("FAKE 흐름", "ZZZ테스트 언급")
+    ranked = rank_by_relevance(info, (news(title, "FAKE 요약"), summary_hit))
+    assert ranked[0] == summary_hit

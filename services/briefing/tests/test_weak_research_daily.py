@@ -100,9 +100,12 @@ class DailyLlm(FakeLlm):
             return json.dumps({"summary": [], "etfs": [], "notables": [], "insufficientEvidence": True})
         day = next(i for i in user["items"] if i["name"] == "보유 ETF별 하루 등락")["entries"]
         etfs, notables = [], []
+        day_refs = {d["ref"] for d in day}
         for n, p in enumerate(data["points"]):
             if n < len(day):
-                etfs.append({"symbol": day[n]["symbol"], "reason": p["statement"], "refs": p["refs"],
+                # 일봉 번호는 그 ETF 자신의 것만 인용할 수 있으므로 n번째 ETF의 일봉으로 맞춘다.
+                refs = [day[n]["ref"] if r in day_refs else r for r in p["refs"]]
+                etfs.append({"symbol": day[n]["symbol"], "reason": p["statement"], "refs": refs,
                              "weak": p["weak"], "shortfall": p["shortfall"]})
             elif user["notableCandidates"]:
                 notables.append(p)
@@ -670,6 +673,56 @@ def test_daily_research_articles_over_the_limit_are_cut_in_the_found_order(editi
     # 잘린 기사는 근거 목록에도 없으므로 인용할 수 없다.
     (event,) = flow.published()
     assert "r3" not in event.value["payload"]["text"]
+
+
+def test_daily_research_keeps_the_relevant_article_over_a_newer_unrelated_one_when_cutting_to_the_limit(edition):
+    flow = DailyFlow(edition, [], [], daily_settings=DailySettings(research_article_limit=1))
+    flow.report_llm.outputs = [daily_output(point("업종 소식이 영향을 줬을 수 있습니다.", flow.ref, SHORTFALL)),
+                               daily_output(point("다시 찾은 기사가 영향을 줬을 수 있습니다.", "r2"))]
+    flow.query_llm.outputs = [queries("금리 인하 전망")]
+    flow.to_first_report()
+    flow.complete(flow.rid(1))
+    # 뉴스처리기는 최신순으로 주므로 무관한 기사(r1)가 앞이다. 검색어와 겹치는 r2가 한도 안에 남아야 한다.
+    flow.stable([titled("r1", "부동산 PF 분양 홍보", flow), titled("r2", "금리 인하 기대 확산", flow)], flow.rid(1))
+
+    rewrite = json.loads(flow.report_llm.calls[1][1])
+    assert [e["ref"] for e in rewrite["researchArticles"]] == ["r2"]
+    select = flow.records.of_reason(ResearchReason.ARTICLES_SELECTED)[0]
+    assert [(d["articleId"], d["reason"]) for d in select.data["dropped"]] == [("r1", "irrelevant")]
+
+
+def test_daily_research_with_no_article_sharing_a_word_with_the_queries_keeps_the_found_order_up_to_the_limit(edition):
+    flow = DailyFlow(edition, [], [], daily_settings=DailySettings(research_article_limit=2))
+    flow.report_llm.outputs = [daily_output(point("업종 소식이 영향을 줬을 수 있습니다.", flow.ref, SHORTFALL)),
+                               daily_output(point("다시 찾은 기사가 영향을 줬을 수 있습니다.", "r1"))]
+    flow.query_llm.outputs = [queries("금리 인하 전망")]
+    flow.to_first_report()
+    flow.complete(flow.rid(1))
+    # 검색어와 겹치는 낱말이 하나도 없으면 관련도를 판단할 수 없으므로 무관하다고 빼지 않는다.
+    flow.stable([titled("r1", "반도체 수출 급증", flow), titled("r2", "환율 하락 마감", flow),
+                 titled("r3", "부동산 분양 홍보", flow)], flow.rid(1))
+
+    rewrite = json.loads(flow.report_llm.calls[1][1])
+    assert [e["ref"] for e in rewrite["researchArticles"]] == ["r1", "r2"]
+    select = flow.records.of_reason(ResearchReason.ARTICLES_SELECTED)[0]
+    assert [(d["articleId"], d["reason"]) for d in select.data["dropped"]] == [("r3", "over_limit")]
+    assert "irrelevant" not in [d["reason"] for d in select.data["dropped"]]
+
+
+def test_daily_research_articles_with_the_same_query_overlap_score_keep_the_found_order(edition):
+    flow = DailyFlow(edition, [], [], daily_settings=DailySettings(research_article_limit=1))
+    flow.report_llm.outputs = [daily_output(point("업종 소식이 영향을 줬을 수 있습니다.", flow.ref, SHORTFALL)),
+                               daily_output(point("다시 찾은 기사가 영향을 줬을 수 있습니다.", "r1"))]
+    flow.query_llm.outputs = [queries("금리 인하 전망")]
+    flow.to_first_report()
+    flow.complete(flow.rid(1))
+    # 둘 다 검색어와 한 낱말만 겹친다. 점수가 같으면 찾은 순서(r1)가 앞이다.
+    flow.stable([titled("r1", "금리 동결 소식", flow), titled("r2", "인하 폭 논란", flow)], flow.rid(1))
+
+    rewrite = json.loads(flow.report_llm.calls[1][1])
+    assert [e["ref"] for e in rewrite["researchArticles"]] == ["r1"]
+    select = flow.records.of_reason(ResearchReason.ARTICLES_SELECTED)[0]
+    assert [(d["articleId"], d["reason"]) for d in select.data["dropped"]] == [("r2", "over_limit")]
 
 
 def test_daily_batch_rewrite_rejects_only_the_sentence_that_cites_a_ref_outside_the_list(edition):

@@ -685,22 +685,32 @@ def _etf_articles_section(i: DailyInput) -> Section:
 
 
 def _member_issues_section(i: DailyInput, refs: Callable[[], str]) -> Section:
-    """미국 구성 종목 이슈. 티커는 Claude 입력에만 담고, 근거 설명에는 종목 이름(모르면 '미국 종목')을 쓴다."""
+    """미국 구성 종목 이슈. 같은 종목은 담은 ETF가 여럿이어도 번호 하나이고, 담은 ETF와 ETF별 비중 순위를 한 항목에 모은다.
+    티커는 Claude 입력에만 담고, 근거 설명에는 종목 이름(모르면 '미국 종목')을 쓴다."""
     if i.etfs is None:
         return Section(ITEM_MEMBER_ISSUES, MARK_MISSING, (NO_DATA,), hidden=True)
     if not i.member_issues:
         return Section(ITEM_MEMBER_ISSUES, MARK_PRESENT, ("기준에 맞는 미국 구성 종목 없음",), hidden=True)
-    lines, entries = [], []
+    by_ticker: dict[str, list[MemberIssue]] = {}
     for issue in i.member_issues:
+        by_ticker.setdefault(issue.ticker, []).append(issue)
+    lines, entries = [], []
+    for held in by_ticker.values():
+        # 이름은 ETF마다 있을 수도 없을 수도 있어, 이름이 있는 첫 항목의 것을 쓴다.
+        name = next((h.name for h in held if h.name), None)
+        issue = replace(held[0], name=name)
         ref = refs()
-        data: dict[str, Any] = {"ref": ref, "etf": issue.etf, "rank": issue.rank, "ticker": issue.ticker,
+        data: dict[str, Any] = {"ref": ref, "etf": [h.etf for h in held], "ticker": issue.ticker,
                                 "rate": issue.rate if issue.rate is not None else MARK_MISSING,
                                 "filingRefs": list(issue.filing_refs)}
+        data["holdings"] = [{"etf": h.etf, "rank": h.rank} for h in held]
         if issue.name:
             data["name"] = issue.name
         reasons = ([f"직전 장 등락률 {_signed_rate(issue.rate)}%"] if issue.rate is not None else []) \
             + (["범위 안 공시"] if issue.filing_refs else [])
-        what = f"비중 {issue.rank}위 {member_label(issue)} {', '.join(reasons)}"
+        what = f"{member_label(issue)} {', '.join(reasons)}"
+        if len(held) == 1:
+            what = f"비중 {issue.rank}위 {what}"
         entries.append(Entry(ref, data, f"{what} — {CLOSE_RATE_SOURCE}", KIND_MEMBER))
         lines.append(what)
     return Section(ITEM_MEMBER_ISSUES, MARK_PRESENT, tuple(lines), tuple(entries), hidden=True)
@@ -720,6 +730,30 @@ def _research_section(i: DailyInput) -> Section:
         lines.append(f"({MARK_TRUNCATED}: 상한까지만 받음)")
     status = MARK_TRUNCATED if i.research_articles_truncated else MARK_PRESENT
     return Section(ITEM_RESEARCH, status, tuple(lines), tuple(entries))
+
+
+def etf_allowed_refs(sections: tuple[Section, ...], symbol: str, own_tickers: frozenset[str] = frozenset(),
+                     own_research: frozenset[str] = frozenset()) -> frozenset[str]:
+    """그 ETF의 이유·예상·대조 문장이 인용할 수 있는 근거 번호. 뺄 것: 다른 ETF의 일봉·개장 흐름·구성 종목 이슈, 그 ETF 태그가
+    붙지 않은 기사(다른 ETF 기사, etf 칸이 "*"뿐인 시장 전체 기사), 그 ETF가 담지 않은 종목만 가리키는 미국 종목 등락률·공시,
+    그 ETF를 위해 찾지 않은 재검색 기사(own_research만 남김). 환율·지수 같은 배경 자료는 남는다.
+    own_tickers는 그 ETF가 담은 구성 종목 티커이고, 여러 종목을 가리키는 공시는 하나라도 담았으면 남긴다."""
+    def other(section: Section, llm: dict[str, Any], ref: str) -> bool:
+        if section.name == ITEM_RESEARCH:
+            return ref not in own_research
+        owner, tags = llm.get("symbol"), llm.get("etf")
+        if isinstance(owner, str) and owner != symbol:
+            return True
+        if isinstance(tags, str):
+            return tags != symbol
+        if isinstance(tags, list):
+            return symbol not in tags
+        if owner is None:
+            # ETF 표시 없이 종목만 가리키는 자료(미국 종목 등락률, 공시)
+            held = llm.get("tickers", [llm["ticker"]] if "ticker" in llm else None)
+            return bool(held) and not any(t in own_tickers for t in held)
+        return False
+    return frozenset(e.ref for s in sections for e in s.entries if not other(s, e.llm, e.ref))
 
 
 def build_sections(i: DailyInput, settings: DailySettings = DEFAULT_DAILY_SETTINGS) -> tuple[Section, ...]:

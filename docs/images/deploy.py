@@ -1,6 +1,7 @@
 """README 배포 구성도(docs/images/deploy-light.svg, -dark.svg)를 그린다. 실행: python3 docs/images/deploy.py docs/images
 
-ADR-013의 결정(서버 2대, Compose, 서버가 ECR 이미지를 받아 옴, 들어오는 연결 없음)과 infra/deploy/README.md의 타이머만 보여 준다.
+ADR-013의 결정(서버 2대, Compose, 서버가 ECR 이미지를 받아 옴, 들어오는 연결 없음)과 infra/deploy/README.md의 타이머,
+확인기가 판정 결과를 내보내는 길(ADR-014)만 보여 준다.
 원본은 infra/terraform/, infra/deploy/, .github/workflows/다.
 """
 import sys
@@ -11,12 +12,14 @@ from architecture import THEMES
 
 def svg(theme):
     c = THEMES[theme]
-    W, H = 1300, 560
+    W, H = 1300, 580
     out = []
     a = out.append
     a(f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" '
       f'font-family="-apple-system, \'Segoe UI\', \'Apple SD Gothic Neo\', \'Noto Sans KR\', sans-serif">')
     a(f'<rect width="{W}" height="{H}" fill="{c["bg"]}"/>')
+    # 맨 위 판정 호출 선과 글자가 그림 가장자리에 붙지 않게 전체를 조금 내린다.
+    a('<g transform="translate(0, 20)">')
     a('<defs>')
     for k, v in (("l", c["line"]), ("b", c["blue"]), ("p", c["purple"])):
         a(f'<marker id="d{k}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" '
@@ -52,18 +55,20 @@ def svg(theme):
     # GitHub
     group(24, 40, 290, 450, "GitHub", c["sub"])
     box(44, 80, 250, 96, "저장소", ["작업 브랜치 → develop → main", "main 머지는 직접 함"])
-    box(44, 214, 250, 150, "GitHub Actions", ["PR마다 테스트",
+    box(44, 214, 250, 192, "GitHub Actions", ["PR마다 테스트",
                                               "main 머지 → 이미지 빌드,",
                                               "ECR에 올리고 대기 버전 기록",
                                               "긴급 버튼 → 긴급 버전 기록",
-                                              "(장중에는 적용 안 됨)"])
+                                              "(장중에는 적용 안 됨)",
+                                              "판정 호출 → 이슈 댓글·닫기",
+                                              "(통과면 닫고, 실패면 결정 요청)"])
     path([(169, 176), (169, 214)])
 
     # AWS
     group(344, 40, 816, 450, "AWS", c["busline"])
     box(430, 84, 220, 76, "ECR", ["서비스별 이미지"], fill=c["ext"], line=c["extline"])
     box(430, 200, 220, 96, "Parameter Store", ["대기·긴급 버전", "비밀 설정(서버만 읽음)"], fill=c["ext"], line=c["extline"])
-    box(430, 384, 220, 76, "S3", ["DB 백업"], fill=c["ext"], line=c["extline"])
+    box(430, 384, 220, 76, "S3", ["DB 백업 · 판정 결과 파일"], fill=c["ext"], line=c["extline"])
     # Actions → ECR, Parameter Store
     path([(294, 240), (384, 240), (384, 122), (430, 122)], "b")
     label(392, 186, "이미지 올림", c["blue"], "start")
@@ -72,7 +77,7 @@ def svg(theme):
 
     # Lightsail
     group(710, 64, 430, 410, "Lightsail 서버 2대 (Docker Compose)", c["svcline"])
-    box(728, 100, 394, 160, "서비스 서버", ["서비스 5개 + 배포 전 DB 준비(마이그레이션)",
+    box(728, 100, 394, 160, "서비스 서버", ["서비스 6개(판정 확인기 포함) · Redis · DB 준비",
                                          "배포 타이머: 매일 07:00 대기 버전 적용",
                                          "5분마다 긴급 버전 확인(대기 버전과 같을 때만)",
                                          "바뀐 것이 있으면 이미지를 받아 다시 띄움"])
@@ -86,6 +91,11 @@ def svg(theme):
     label(680, 222, "읽기", c["purple"])
     path([(728, 422), (650, 422)], "p")
     label(680, 412, "올림", c["purple"])
+    # 확인기의 판정 결과: S3 결과 파일과 GitHub Actions 판정 호출(토큰은 Parameter Store). 둘 다 서버에서 나가는 연결이다.
+    path([(728, 250), (690, 250), (690, 400), (650, 400)], "p")
+    label(684, 334, "결과 파일", c["purple"], "end")
+    path([(1000, 100), (1000, 18), (34, 18), (34, 330), (44, 330)], "p")
+    label(520, 12, "판정 호출(확인기 → GitHub Actions)", c["purple"])
     # 서버끼리 사설 주소
     path([(925, 260), (925, 330)], both=True)
     label(935, 300, "사설 주소로만 (Kafka·DB 접속)", anchor="start")
@@ -97,6 +107,7 @@ def svg(theme):
     # 범례
     ly = 526
     text(24, ly, "들어오는 연결 없음: 서버가 먼저 받아 오고 내보내기만 합니다. 관리 접속은 Lightsail 콘솔의 브라우저 SSH만 씁니다.", 12.5, 600)
+    a('</g>')
     a('</svg>')
     return "\n".join(out)
 

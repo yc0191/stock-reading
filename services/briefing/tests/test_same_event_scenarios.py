@@ -145,7 +145,9 @@ def test_daily_groups_same_event_articles_in_the_first_write_and_the_rewrite_and
         news("e1", SAME_1, at - timedelta(hours=2)), news("e2", SAME_2, at - timedelta(hours=1)),
         news("e3", OTHER, at - timedelta(minutes=30)),
         # 제목은 같은 사건이지만 판 범위보다 오래되어 버려진다. 묶음으로도 들어오지 않는다.
-        news("e9", SAME_1, at - timedelta(days=9))]})
+        news("e9", SAME_1, at - timedelta(days=9))],
+        # 다시 쓴 문장(둘째 ETF)이 e1을 인용하므로 e1은 그 ETF에도 붙은 기사다. ETF 문장은 자기 ETF 기사만 인용한다.
+        "TEST02": [news("e1", SAME_1, at - timedelta(hours=2))]})
 
     system, user = flow.report_llm.calls[0][:2]
     assert system == (MORNING_PROMPT if edition == "morning" else SYSTEM_PROMPT_POST_CLOSE)
