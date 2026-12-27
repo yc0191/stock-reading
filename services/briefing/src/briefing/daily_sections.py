@@ -685,22 +685,32 @@ def _etf_articles_section(i: DailyInput) -> Section:
 
 
 def _member_issues_section(i: DailyInput, refs: Callable[[], str]) -> Section:
-    """미국 구성 종목 이슈. 티커는 Claude 입력에만 담고, 근거 설명에는 종목 이름(모르면 '미국 종목')을 쓴다."""
+    """미국 구성 종목 이슈. 같은 종목은 담은 ETF가 여럿이어도 번호 하나이고, 담은 ETF와 ETF별 비중 순위를 한 항목에 모은다.
+    티커는 Claude 입력에만 담고, 근거 설명에는 종목 이름(모르면 '미국 종목')을 쓴다."""
     if i.etfs is None:
         return Section(ITEM_MEMBER_ISSUES, MARK_MISSING, (NO_DATA,), hidden=True)
     if not i.member_issues:
         return Section(ITEM_MEMBER_ISSUES, MARK_PRESENT, ("기준에 맞는 미국 구성 종목 없음",), hidden=True)
-    lines, entries = [], []
+    by_ticker: dict[str, list[MemberIssue]] = {}
     for issue in i.member_issues:
+        by_ticker.setdefault(issue.ticker, []).append(issue)
+    lines, entries = [], []
+    for held in by_ticker.values():
+        # 이름은 ETF마다 있을 수도 없을 수도 있어, 이름이 있는 첫 항목의 것을 쓴다.
+        name = next((h.name for h in held if h.name), None)
+        issue = replace(held[0], name=name)
         ref = refs()
-        data: dict[str, Any] = {"ref": ref, "etf": issue.etf, "rank": issue.rank, "ticker": issue.ticker,
+        data: dict[str, Any] = {"ref": ref, "etf": [h.etf for h in held], "ticker": issue.ticker,
                                 "rate": issue.rate if issue.rate is not None else MARK_MISSING,
                                 "filingRefs": list(issue.filing_refs)}
+        data["holdings"] = [{"etf": h.etf, "rank": h.rank} for h in held]
         if issue.name:
             data["name"] = issue.name
         reasons = ([f"직전 장 등락률 {_signed_rate(issue.rate)}%"] if issue.rate is not None else []) \
             + (["범위 안 공시"] if issue.filing_refs else [])
-        what = f"비중 {issue.rank}위 {member_label(issue)} {', '.join(reasons)}"
+        what = f"{member_label(issue)} {', '.join(reasons)}"
+        if len(held) == 1:
+            what = f"비중 {issue.rank}위 {what}"
         entries.append(Entry(ref, data, f"{what} — {CLOSE_RATE_SOURCE}", KIND_MEMBER))
         lines.append(what)
     return Section(ITEM_MEMBER_ISSUES, MARK_PRESENT, tuple(lines), tuple(entries), hidden=True)

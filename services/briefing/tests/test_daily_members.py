@@ -16,7 +16,7 @@ from briefing.daily_members import (MemberPortfolio, foreign_us_names, member_in
                                      whole_input)
 from briefing.daily_review import ReviewInput
 from briefing.daily_output import POINT_ETF, POINT_FX, POINT_NOTABLE, DailyOutput, Point
-from briefing.daily_sections import DailyInput, EtfDay, build_sections
+from briefing.daily_sections import DailyInput, EtfDay, ITEM_MEMBER_ISSUES, build_sections
 from briefing.daily_report import DailyLlmWriter, daily_text
 from briefing.job_log import EntryType, RunStatus
 from briefing.member_store import SELECT_SQL, PostgresMemberStore
@@ -103,7 +103,20 @@ def test_member_sections_keep_the_evidence_numbers_of_the_whole_board():
     # 멤버 목록에서 TEST02가 첫 줄이 되어도 판 전체의 번호(E2)를 그대로 쓴다.
     assert refs == {"TEST02": day_refs["TEST02"], "TEST03": day_refs["TEST03"]} and refs["TEST02"] == "E2"
     issue_refs = [e.ref for s in member_sections(mine, sections) for e in s.entries if "filingRefs" in e.llm]
-    assert issue_refs == [e.ref for s in sections for e in s.entries if e.llm.get("etf") == "TEST02" and "filingRefs" in e.llm]
+    assert issue_refs == [e.ref for s in sections for e in s.entries if e.llm.get("etf") == ["TEST02"] and "filingRefs" in e.llm]
+
+
+def test_a_member_stock_shared_by_several_etfs_keeps_the_boards_one_ref_in_a_members_sections():
+    shared = (MemberIssue("TEST01", 1, "TESTA", None, "-1.25", ()), MemberIssue("TEST02", 4, "TESTA", None, "-1.25", ()),
+              MemberIssue("TEST02", 1, "FAKEB", None, "3.00", ()))
+    full = full_input(member_issues=shared)
+    board = next(s for s in build_sections(full) if s.name == ITEM_MEMBER_ISSUES).entries
+    assert [e.ref for e in board] == ["M1", "M2"] and board[0].llm["etf"] == ["TEST01", "TEST02"]
+    mine = member_input(full, member(1, held=("TEST02",)))
+    mine_entries = next(s for s in member_sections(mine, build_sections(full)) if s.name == ITEM_MEMBER_ISSUES).entries
+    # 멤버 목록에서는 담은 ETF만 남지만 번호는 판 전체의 번호다.
+    assert [(e.ref, e.llm["ticker"], e.llm["etf"]) for e in mine_entries] == \
+        [("M1", "TESTA", ["TEST02"]), ("M2", "FAKEB", ["TEST02"])]
 
 
 def test_member_output_drops_sentences_about_other_members_etfs_but_keeps_the_market_wide_ones():

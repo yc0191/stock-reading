@@ -331,6 +331,36 @@ def test_the_member_source_line_names_the_stock_once_without_the_ticker():
     assert entry.llm["ticker"] == "TESTA" and entry.llm["name"] == "테스트전자"
 
 
+def shared_issue_input():
+    """같은 미국 종목(TESTA)을 담은 ETF 둘과 그 종목을 담지 않은 ETF 하나."""
+    issues = [MemberIssue("TEST01", 1, "TESTA", "테스트전자", "3.50", ()),
+              MemberIssue("TEST02", 3, "TESTA", "테스트전자", "3.50", ()),
+              MemberIssue("TEST03", 1, "TESTB", "다른전자", "-2.00", ())]
+    return day_input([etf_row("TEST01", "1.00"), etf_row("TEST02", "2.00"), etf_row("TEST03", "-1.00")], issues=issues)
+
+
+def test_the_same_member_stock_move_held_by_several_etfs_gets_one_ref_listing_every_etf():
+    i = shared_issue_input()
+    entries = next(s for s in build_sections(i) if s.name == ITEM_MEMBER_ISSUES).entries
+    assert [e.ref for e in entries] == ["M1", "M2"]
+    shared = entries[0].llm
+    assert shared["ticker"] == "TESTA" and shared["etf"] == ["TEST01", "TEST02"]
+    assert shared["holdings"] == [{"etf": "TEST01", "rank": 1}, {"etf": "TEST02", "rank": 3}]
+    assert entries[1].llm["etf"] == ["TEST03"]
+    # 출처 설명은 ETF 순위를 정하지 않고 한 줄뿐이다.
+    assert entries[0].describe == "테스트전자 직전 장 등락률 +3.50% — 해외 시세 자료"
+
+
+def test_each_etf_may_cite_the_shared_member_ref_but_not_a_stock_it_does_not_hold():
+    i = shared_issue_input()
+    sections = build_sections(i)
+    held = {"TEST01": {"TESTA"}, "TEST02": {"TESTA"}, "TEST03": {"TESTB"}}
+    allowed = {s: etf_allowed_refs(sections, s, frozenset(t)) for s, t in held.items()}
+    assert {"M1"} <= allowed["TEST01"] and {"M1"} <= allowed["TEST02"]
+    assert "M2" not in allowed["TEST01"] and "M2" not in allowed["TEST02"]
+    assert "M1" not in allowed["TEST03"] and "M2" in allowed["TEST03"]
+
+
 def test_a_rewritten_reason_keeps_its_kind_and_etf_and_is_checked_for_repeats_too():
     i = issue_input()
     sections = build_sections(i)

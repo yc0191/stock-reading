@@ -224,7 +224,7 @@ def test_articles_filings_and_member_issues_are_in_the_claude_input_with_refs():
     assert items[ITEM_ETF_ARTICLES]["entries"][0]["etf"] == ["TEST01"]
     assert [e["ref"] for e in items[ITEM_FILINGS]["entries"]] == ["0000000001-26-000001"]
     [issue] = items[ITEM_MEMBER_ISSUES]["entries"]
-    assert issue["ref"] == "M1" and issue["etf"] == "TEST01" and issue["ticker"] == "TESTA"
+    assert issue["ref"] == "M1" and issue["etf"] == ["TEST01"] and issue["ticker"] == "TESTA"
     assert issue["rate"] == "-4.00" and issue["filingRefs"] == ["0000000001-26-000001"]
     # 한 ETF의 구성 종목 이슈는 후보가 아니다. 후보가 없는 날의 입력은 빈 목록이다.
     assert llm["notableCandidates"] == []
@@ -271,3 +271,13 @@ def test_the_same_article_from_several_etfs_enters_the_claude_input_once_with_al
                                              EtfArticles("TEST02", (shared,), True)))
     entries = next(s for s in build_sections(i) if s.name == ITEM_ETF_ARTICLES).entries
     assert [(e.ref, e.llm["etf"]) for e in entries] == [("market-1", ["TEST01", "TEST02"]), ("own-2", ["TEST01"])]
+
+
+def test_a_shared_member_takes_its_name_from_the_first_etf_that_knows_it():
+    nameless = EtfMember("US", "TESTA", 1, None)
+    etfs = [etf_day("TEST01", members=[nameless]), etf_day("TEST02", sector="다른 업종", members=[member("TESTA", 2, name="테스트전자")])]
+    issues, _ = member_issues(etfs, [close("TESTA", "-4.00")], [])
+    i = post_close_input(etfs, member_issues=issues)
+    section = next(s for s in build_sections(i) if s.name == ITEM_MEMBER_ISSUES)
+    [entry] = section.entries
+    assert entry.llm["name"] == "테스트전자" and "미국 종목" not in entry.describe
