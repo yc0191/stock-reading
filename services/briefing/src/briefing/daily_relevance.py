@@ -1,7 +1,7 @@
 """ETF와 관계없는 기사 걸러내기. Kafka를 모르며 ETF 정보와 기사를 인자로 받는다.
 
 뉴스 서비스는 종목 태그로 기사를 모아 주므로 그 ETF와 상관없는 기사가 섞일 수 있다. ETF 이름·추종 대상·구성 종목 이름이
-제목과 요약에 하나도 나오지 않는 기사는 그 ETF의 이유 근거로 쓰지 않는다. 띄어쓰기와 대소문자는 무시하고, ETF 이름은
+제목과 요약에 하나도 나오지 않는 기사는 그 ETF의 이유 근거로 쓰지 않는다(구성 종목 이름은 제목에 있어야 한다). 띄어쓰기와 대소문자는 무시하고, ETF 이름은
 운용사 접두어를 뗀 나머지로도 비교한다. 비교할 이름이 없는 ETF(정보가 비어 온 ETF)는 거르지 않고 그대로 둔다.
 """
 from __future__ import annotations
@@ -44,16 +44,18 @@ def _trimmed(name: str, settings: DailySettings) -> str | None:
     return text if text != _normalize(name) and _LETTER.search(text) else None
 
 
-def etf_terms(info: EtfInfo | None, settings: DailySettings = DEFAULT_DAILY_SETTINGS) -> tuple[str, ...]:
-    """기사에 나오는지 비교할 이름: ETF 이름(접두어를 뗀 것도), 추종 대상, 구성 종목 이름, 그리고 이름·추종 대상에서
-    나라 이름·접미어를 뗀 것. 정보가 없으면 비어 있다."""
+def _term_groups(info: EtfInfo | None, settings: DailySettings) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """(ETF 이름·추종 대상 비교어, 구성 종목 이름 비교어). 정보가 없으면 둘 다 비어 있다."""
     if info is None:
-        return ()
+        return (), ()
     base = [n for n in (info.name, _without_brand(info.name) if info.name else None, info.tracks) if n]
-    names = (*base, *(_trimmed(n, settings) for n in base), *(m.name for m in info.members))
     common = frozenset(_normalize(t) for t in settings.relevance_common_terms)
-    return tuple(dict.fromkeys(n for n in (_normalize(n) for n in names if n)
-                               if len(n) >= MIN_TERM_LENGTH and n not in common))
+
+    def usable(names: Iterable[str | None]) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(n for n in (_normalize(n) for n in names if n)
+                                   if len(n) >= MIN_TERM_LENGTH and n not in common))
+    own = usable((*base, *(_trimmed(n, settings) for n in base)))
+    return own, tuple(t for t in usable(m.name for m in info.members) if t not in own)
 
 
 def market_terms(info: EtfInfo | None, settings: DailySettings = DEFAULT_DAILY_SETTINGS) -> tuple[str, ...]:
@@ -63,18 +65,23 @@ def market_terms(info: EtfInfo | None, settings: DailySettings = DEFAULT_DAILY_S
     return tuple(_normalize(t) for t in settings.relevance_us_market_terms)
 
 
-def is_related(article: Article, terms: tuple[str, ...]) -> bool:
+def is_related(article: Article, terms: tuple[str, ...], title_terms: tuple[str, ...] = ()) -> bool:
+    """terms는 제목이나 요약에, title_terms는 제목에 나와야 한다."""
     text = _normalize(f"{article.title} {article.summary}")
-    return any(term in text for term in terms)
+    title = _normalize(article.title)
+    return any(term in text for term in terms) or any(term in title for term in title_terms)
 
 
 def split_related(info: EtfInfo | None, articles: Iterable[Article],
                   settings: DailySettings = DEFAULT_DAILY_SETTINGS) -> tuple[tuple[Article, ...], tuple[Article, ...]]:
-    """(남긴 기사, 뺀 기사). 순서는 그대로다. 비교할 이름이 없으면 모두 남긴다."""
+    """(남긴 기사, 뺀 기사). 순서는 그대로다. 비교할 이름이 없으면 모두 남긴다.
+
+    구성 종목 이름은 제목에 있어야 한다. 요약의 한 절에 종목 이름이 스치기만 한 기사(다른 나라 증시 마감 기사 등)가
+    그 ETF의 기사로 들어오지 않게 하려는 것이다."""
     articles = tuple(articles)
-    terms = etf_terms(info, settings)
-    if not terms:
+    own, members = _term_groups(info, settings)
+    if not own and not members:
         return articles, ()
-    terms += market_terms(info, settings)
-    kept = tuple(a for a in articles if is_related(a, terms))
-    return kept, tuple(a for a in articles if not is_related(a, terms))
+    own += market_terms(info, settings)
+    kept = tuple(a for a in articles if is_related(a, own, members))
+    return kept, tuple(a for a in articles if not is_related(a, own, members))

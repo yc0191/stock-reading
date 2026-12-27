@@ -178,8 +178,8 @@ def test_a_rule_based_edition_counts_by_the_data_and_names_what_it_counted():
 
 # ---- 관계없는 기사 거르기 ----
 
-from briefing.config import DailySettings  # noqa: E402
-from briefing.daily_relevance import MIN_TERM_LENGTH, etf_terms, split_related  # noqa: E402
+from briefing.config import DEFAULT_DAILY_SETTINGS, DailySettings  # noqa: E402
+from briefing.daily_relevance import MIN_TERM_LENGTH, _term_groups, split_related  # noqa: E402
 from briefing.sources import Article, EtfInfo, EtfMember  # noqa: E402
 
 IN_RANGE = "2026-10-20T10:00:00+09:00"
@@ -187,15 +187,31 @@ INFO = EtfInfo((EtfMember("US", "TESTA", 1, "TEST CORP A", "12.5"), EtfMember("K
                False, "TEST ETF ONE", "TEST INDEX ONE", "TEST SECTOR")
 
 
+def etf_terms(info, settings=DEFAULT_DAILY_SETTINGS):
+    """비교어 전체(이름·추종 대상 비교어 뒤에 구성 종목 이름 비교어)."""
+    own, members = _term_groups(info, settings)
+    return own + members
+
+
 def news(title, summary="FAKE 요약입니다."):
     return Article("a-" + title[:3], title, summary, PRE_OPEN_AT, "TEST 신문", "https://example.test/a")
 
 
-def test_an_article_naming_the_etf_its_index_or_a_member_is_kept_in_title_or_summary():
+def test_an_article_naming_the_etf_or_its_index_in_title_or_summary_or_a_member_in_the_title_is_kept():
     articles = (news("TEST ETF ONE 거래 동향"), news("FAKE 흐름", "TEST INDEX ONE 관련 흐름입니다."),
-                news("TEST CORP A 신제품 공개"), news("FAKE 둘째", "오늘 TEST 국내 B 가 올랐습니다."))
+                news("TEST CORP A 신제품 공개"), news("TEST 국내 B 급등", "FAKE 요약입니다."))
     kept, dropped = split_related(INFO, articles)
     assert kept == articles and dropped == ()
+
+
+def test_an_article_naming_a_member_only_in_the_summary_is_dropped():
+    # 다른 나라 증시 마감 기사의 한 절에 종목 이름이 스친 기사가 그 ETF의 기사로 들어오던 문제(#137)
+    stray = news("FAKE 국내 증시 마감", "코스피가 올랐고 TEST CORP A 도 상승했습니다.")
+    kept, dropped = split_related(INFO, (stray,))
+    assert kept == () and dropped == (stray,)
+    # ETF 이름·추종 대상은 요약에만 있어도 관련으로 본다.
+    own = news("FAKE 흐름", "TEST ETF ONE 관련 흐름입니다.")
+    assert split_related(INFO, (own,)) == ((own,), ())
 
 
 def test_an_article_naming_none_of_them_is_dropped_and_counted_and_the_order_stays():

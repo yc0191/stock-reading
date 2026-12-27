@@ -22,6 +22,7 @@ from briefing.daily_sections import (
     ITEM_MEMBER_ISSUES,
     ITEM_US_INDEX,
     build_sections,
+    etf_allowed_refs,
     member_line,
 )
 from briefing.daily_prompts import (
@@ -41,7 +42,7 @@ from briefing.daily_output import (
     repeats_member_line,
 )
 from briefing.daily_report import DailyLlmWriter, build_llm_input, conclusion, daily_text
-from briefing.sources import Article, Background, EtfInfo, EtfMember, Filing, IndexRate
+from briefing.sources import Article, Background, CloseRate, EtfInfo, EtfMember, Filing, IndexRate
 
 KST = timezone(timedelta(hours=9))
 AT = datetime(2026, 10, 20, 17, 0, tzinfo=KST)
@@ -734,3 +735,155 @@ def test_a_daily_rewrite_sends_the_original_prompt_and_the_addendum_separately(e
     expected = (SYSTEM_PROMPT_POST_CLOSE, REWRITE_ADDENDUM_POST_CLOSE) if edition == "post-close" \
         else (SYSTEM_PROMPT, REWRITE_ADDENDUM)
     assert set(split.calls) == {expected}
+
+
+# ---- ETF 문장은 그 ETF의 근거 번호만 인용한다(#137) ----
+
+def scoped_input():
+    def news(article_id):
+        return Article(article_id, "TEST 기사", "TEST 요약", AT - timedelta(hours=2), "TEST 신문", "https://example.test/a")
+    groups = (EtfArticles("TEST01", (news("own-1"),), True), EtfArticles("TEST02", (news("other-1"),), True),
+              EtfArticles("*", (news("market-1"),), True))
+    return day_input([etf_row("TEST01", "-3.50"), etf_row("TEST02", "0.20")], articles=groups)
+
+
+def scoped_output(first_refs, second_refs=("E2",)):
+    etfs = [{"symbol": "TEST01", "reason": "업종 흐름이 영향을 줬을 수 있습니다.", "refs": list(first_refs), "weak": False,
+             "shortfall": ""},
+            {"symbol": "TEST02", "reason": "시장과 함께 움직였을 수 있습니다.", "refs": list(second_refs), "weak": False,
+             "shortfall": ""}]
+    return llm_output(etfs)
+
+
+@pytest.mark.parametrize("refs", [["other-1"], ["market-1"], ["E1", "other-1"], ["E2"]])
+def test_an_etf_reason_citing_another_etfs_article_or_a_market_wide_article_or_another_etfs_day_is_rejected(refs):
+    i = scoped_input()
+    llm = Sequence(scoped_output(refs), scoped_output(["E1", "own-1"]))
+    result = DailyLlmWriter(llm, max_attempts=3).write(i, build_sections(i))
+    assert [a.attempt for a in result.rejected] == [1] and "were not given" in result.rejected[0].reason
+    assert result.body is not None and len(llm.calls) == 2
+
+
+def test_an_etf_reason_may_cite_its_own_article_and_its_own_day():
+    i = scoped_input()
+    result = DailyLlmWriter(Sequence(scoped_output(["E1", "own-1"], ["E2", "other-1"])), max_attempts=1).write(
+        i, build_sections(i))
+    assert result.body is not None and not result.rejected
+    assert set(result.body.cited) == {"E1", "own-1", "E2", "other-1"}
+
+
+def test_a_rewritten_etf_reason_is_checked_against_its_own_etfs_refs_too():
+    i = scoped_input()
+    sections = build_sections(i)
+    current = Point("이유입니다.", ("E1",), "더 필요한 자료", POINT_ETF, "TEST01")
+
+    def reply(ref):
+        return json.dumps({"points": [{"statement": "다시 쓴 이유입니다.", "refs": [ref], "weak": False, "shortfall": ""}],
+                           "insufficientEvidence": False})
+    failed = DailyLlmWriter(Sequence(reply("other-1"), reply("market-1"), reply("E2"))).rewrite_point(
+        i, sections, current, 1, ())
+    assert failed.point is None and len(failed.rejected) == 3
+    assert DailyLlmWriter(Sequence(reply("own-1"))).rewrite_point(i, sections, current, 1, ()).point.refs == ("own-1",)
+
+
+def holdings_input():
+    """TEST01은 종목 TESTA만, TEST02는 종목 TESTB만 담는다. 등락률과 공시는 종목마다 하나씩, 둘을 함께 가리키는 공시 하나."""
+    def held(ticker):
+        return (EtfMember("US", ticker, 1, f"테스트{ticker}", "5.0"),)
+    etfs = [replace(etf_row("TEST01", "-3.50", members=held("TESTA")), tickers=("TESTA",)),
+            replace(etf_row("TEST02", "0.20", members=held("TESTB")), tickers=("TESTB",))]
+    rates = tuple(CloseRate(t, "20261019", FETCHED, "1.50", FETCHED) for t in ("TESTA", "TESTB"))
+
+    def filing(number, *tickers):
+        return Filing(number, tickers, "8-K", ("2.02",), FETCHED, "https://example.test/f")
+    filings = (filing("0000000001-26-000001", "TESTA"), filing("0000000001-26-000002", "TESTB"),
+               filing("0000000001-26-000003", "TESTA", "TESTB"))
+    return replace(day_input(etfs, filings=filings), close_rates=rates)
+
+
+def refs_of(sections, key, value):
+    return {e.ref for s in sections for e in s.entries if value in (e.llm.get(key) or [])
+            or e.llm.get(key) == value}
+
+
+def test_an_etf_may_cite_only_the_rates_and_filings_of_the_stocks_it_holds():
+    # 미국 종목 등락률 항목은 아침 판에만 있다.
+    i = replace(holdings_input(), edition="morning")
+    sections = build_sections(i)
+    rate_a, rate_b = refs_of(sections, "ticker", "TESTA"), refs_of(sections, "ticker", "TESTB")
+    assert len(rate_a) == 1 and len(rate_b) == 1
+    filing_a, filing_b = "0000000001-26-000001", "0000000001-26-000002"
+    both = "0000000001-26-000003"
+    first = etf_allowed_refs(sections, "TEST01", frozenset({"TESTA"}))
+    assert rate_a <= first and filing_a in first and both in first
+    assert not (rate_b & first) and filing_b not in first
+    # 환율·지수 같은 배경 자료는 그대로 남는다.
+    background = {e.ref for s in sections if s.name in (ITEM_EXCHANGE, ITEM_US_INDEX) for e in s.entries}
+    assert background <= first
+    second = etf_allowed_refs(sections, "TEST02", frozenset({"TESTB"}))
+    assert rate_b <= second and filing_b in second and both in second
+    assert not (rate_a & second) and filing_a not in second
+
+
+def test_an_etf_reason_citing_a_filing_of_another_etfs_stock_is_rejected_and_its_own_or_a_shared_one_is_accepted():
+    i = holdings_input()
+    sections = build_sections(i)
+    llm = Sequence(scoped_output(["E1", "0000000001-26-000002"]), scoped_output(["E1", "0000000001-26-000001"],
+                                                                                 ["E2", "0000000001-26-000001"]),
+                   scoped_output(["E1", "0000000001-26-000001", "0000000001-26-000003"]))
+    result = DailyLlmWriter(llm, max_attempts=3).write(i, sections)
+    assert [a.attempt for a in result.rejected] == [1, 2]
+    assert all("were not given" in a.reason for a in result.rejected)
+    assert result.body is not None and {"0000000001-26-000001", "0000000001-26-000003"} <= set(result.body.cited)
+
+
+def test_a_rewritten_etf_reason_may_cite_only_the_research_articles_found_for_that_sentence():
+    i = scoped_input()
+    found = Article("r-1", "TEST 재검색", "TEST 요약", AT - timedelta(hours=1), "TEST 신문", "https://example.test/r")
+    i = replace(i, research_articles=(found,))
+    sections = build_sections(i)
+    current = Point("이유입니다.", ("E1",), "더 필요한 자료", POINT_ETF, "TEST01")
+
+    def reply(ref):
+        return json.dumps({"points": [{"statement": "다시 쓴 이유입니다.", "refs": [ref], "weak": False, "shortfall": ""}],
+                           "insufficientEvidence": False})
+    # 찾은 기사를 알려 주지 않은 문장은 그 기사를 인용할 수 없고, 알려 준 문장은 인용할 수 있다.
+    refused = DailyLlmWriter(Sequence(reply("r-1")), max_attempts=1).rewrite_point(i, sections, current, 1, ())
+    assert refused.point is None
+    accepted = DailyLlmWriter(Sequence(reply("r-1"))).rewrite_point(i, sections, current, 1, ("r-1",))
+    assert accepted.point is not None and accepted.point.refs == ("r-1",)
+
+
+def test_the_first_write_with_research_articles_in_the_sections_accepts_them_for_etf_reasons_but_still_rejects_other_etf_articles():
+    # 보고서 전체 다시 쓰기는 문장별 재검색 짝이 없으므로, sections에 든 재검색 기사는 ETF 이유가 인용할 수 있다.
+    i = scoped_input()
+    found = Article("r-1", "TEST 재검색", "TEST 요약", AT - timedelta(hours=1), "TEST 신문", "https://example.test/r")
+    i = replace(i, research_articles=(found,))
+    sections = build_sections(i)
+    accepted = DailyLlmWriter(Sequence(scoped_output(["E1", "r-1"])), max_attempts=1).write(i, sections)
+    assert accepted.body is not None and not accepted.rejected and "r-1" in accepted.body.cited
+    llm = Sequence(scoped_output(["E1", "other-1"]), scoped_output(["E1", "r-1"]))
+    refused = DailyLlmWriter(llm, max_attempts=3).write(i, sections)
+    assert [a.attempt for a in refused.rejected] == [1] and refused.body is not None
+
+
+def test_a_batch_rewrite_rejects_an_etf_sentence_citing_the_article_found_for_another_etf_sentence():
+    from briefing.daily_report import PointRequest
+    i = scoped_input()
+    found = tuple(Article(n, "TEST 재검색", "TEST 요약", AT - timedelta(hours=1), "TEST 신문", "https://example.test/r")
+                  for n in ("r-a", "r-b"))
+    i = replace(i, research_articles=found)
+    sections = build_sections(i)
+    requests = (PointRequest(1, Point("가 이유입니다.", ("E1",), "자료 부족", POINT_ETF, "TEST01"), ("r-a",)),
+                PointRequest(2, Point("나 이유입니다.", ("E2",), "자료 부족", POINT_ETF, "TEST02"), ("r-b",)))
+
+    def reply(*refs):
+        return json.dumps({"points": [{"statement": f"다시 쓴 {n}번입니다.", "refs": [ref], "weak": False, "shortfall": ""}
+                                      for n, ref in enumerate(refs, 1)], "insufficientEvidence": False})
+    # 둘째 문장이 첫째 문장을 위해 찾은 r-a를 인용하면 그 문장만 거부된다. 다음 시도에서 자기 기사로 받아들인다.
+    result = DailyLlmWriter(Sequence(reply("E1", "r-a"), reply("r-b")), max_attempts=2).rewrite_points(
+        i, sections, requests)
+    first_call, second_call = result.calls
+    assert [no for no, _ in first_call.accepted] == [1]
+    assert [(r.no, "another sentence" in r.reason) for r in first_call.rejected] == [(2, True)]
+    assert [no for no, _ in second_call.accepted] == [2] and not second_call.rejected

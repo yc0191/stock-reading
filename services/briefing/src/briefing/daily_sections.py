@@ -722,6 +722,30 @@ def _research_section(i: DailyInput) -> Section:
     return Section(ITEM_RESEARCH, status, tuple(lines), tuple(entries))
 
 
+def etf_allowed_refs(sections: tuple[Section, ...], symbol: str, own_tickers: frozenset[str] = frozenset(),
+                     own_research: frozenset[str] = frozenset()) -> frozenset[str]:
+    """그 ETF의 이유·예상·대조 문장이 인용할 수 있는 근거 번호. 뺄 것: 다른 ETF의 일봉·개장 흐름·구성 종목 이슈, 그 ETF 태그가
+    붙지 않은 기사(다른 ETF 기사, etf 칸이 "*"뿐인 시장 전체 기사), 그 ETF가 담지 않은 종목만 가리키는 미국 종목 등락률·공시,
+    그 ETF를 위해 찾지 않은 재검색 기사(own_research만 남김). 환율·지수 같은 배경 자료는 남는다.
+    own_tickers는 그 ETF가 담은 구성 종목 티커이고, 여러 종목을 가리키는 공시는 하나라도 담았으면 남긴다."""
+    def other(section: Section, llm: dict[str, Any], ref: str) -> bool:
+        if section.name == ITEM_RESEARCH:
+            return ref not in own_research
+        owner, tags = llm.get("symbol"), llm.get("etf")
+        if isinstance(owner, str) and owner != symbol:
+            return True
+        if isinstance(tags, str):
+            return tags != symbol
+        if isinstance(tags, list):
+            return symbol not in tags
+        if owner is None:
+            # ETF 표시 없이 종목만 가리키는 자료(미국 종목 등락률, 공시)
+            held = llm.get("tickers", [llm["ticker"]] if "ticker" in llm else None)
+            return bool(held) and not any(t in own_tickers for t in held)
+        return False
+    return frozenset(e.ref for s in sections for e in s.entries if not other(s, e.llm, e.ref))
+
+
 def build_sections(i: DailyInput, settings: DailySettings = DEFAULT_DAILY_SETTINGS) -> tuple[Section, ...]:
     """판의 항목을 차례대로 만든다. 근거 번호는 이 순서로 붙는다."""
     counters = {ETF_REF_PREFIX: 0, CLOSE_RATE_REF_PREFIX: 0, BACKGROUND_REF_PREFIX: 0, MEMBER_ISSUE_REF_PREFIX: 0,

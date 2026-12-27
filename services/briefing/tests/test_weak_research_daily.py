@@ -100,9 +100,12 @@ class DailyLlm(FakeLlm):
             return json.dumps({"summary": [], "etfs": [], "notables": [], "insufficientEvidence": True})
         day = next(i for i in user["items"] if i["name"] == "보유 ETF별 하루 등락")["entries"]
         etfs, notables = [], []
+        day_refs = {d["ref"] for d in day}
         for n, p in enumerate(data["points"]):
             if n < len(day):
-                etfs.append({"symbol": day[n]["symbol"], "reason": p["statement"], "refs": p["refs"],
+                # 일봉 번호는 그 ETF 자신의 것만 인용할 수 있으므로 n번째 ETF의 일봉으로 맞춘다.
+                refs = [day[n]["ref"] if r in day_refs else r for r in p["refs"]]
+                etfs.append({"symbol": day[n]["symbol"], "reason": p["statement"], "refs": refs,
                              "weak": p["weak"], "shortfall": p["shortfall"]})
             elif user["notableCandidates"]:
                 notables.append(p)
